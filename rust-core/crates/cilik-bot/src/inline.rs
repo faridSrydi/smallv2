@@ -1,0 +1,536 @@
+use crate::polling::{build_help_menu_page, EditTarget};
+use crate::BotManager;
+use cilik_plugins::plugins::escape_html;
+use cilik_plugins::plugins::utilities::{eval_math_expr, map_unicode_font, to_smallcaps};
+use serde_json::{json, Value};
+use std::time::Instant;
+use tracing::warn;
+
+impl BotManager {
+    /// Handle all Telegram Bot API `inline_query` requests triggered by userbots (`via @username_bot`).
+    pub async fn handle_inline_query(&self, iq: &Value) {
+        let iq_id = iq.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let query = iq.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let from_id = iq.pointer("/from/id").and_then(|v| v.as_i64()).unwrap_or(0);
+        if iq_id.is_empty() {
+            return;
+        }
+
+        let results = if query.is_empty() || query.eq_ignore_ascii_case("help") {
+            let (html, markup) = build_help_menu_page(0);
+            vec![article_result(
+                "help_0",
+                "📚 Menu Bantuan Cilik SmallUbot v2",
+                "Tampilkan menu bantuan interaktif berpindah halaman",
+                html,
+                Some(markup),
+            )]
+        } else if query.eq_ignore_ascii_case("callculator") || query.eq_ignore_ascii_case("calculator") {
+            vec![article_result(
+                "calc_0",
+                "🧮 Kalkulator Interaktif",
+                "Kalkulator tombol inline Cilik v2",
+                "🧮 <b>Kalkulator Cilik v2</b>\n\n<code>0</code>",
+                Some(build_calc_keyboard()),
+            )]
+        } else if let Some(rest) = query.strip_prefix("get_font") {
+            let text = rest.trim();
+            let sample = if text.is_empty() { "Cilik SmallUbot" } else { text };
+            self.font_texts
+                .insert(from_id, (sample.to_string(), Instant::now()));
+            let bold = escape_html(&map_unicode_font(sample, 0x1D400, 0x1D41A, Some(0x1D7CE)));
+            vec![article_result(
+                "font_0",
+                "✨ Font Generator Interaktif",
+                sample,
+                &format!("✨ <b>Font Generator</b>\n\n<code>{bold}</code>"),
+                Some(build_font_keyboard(from_id)),
+            )]
+        } else if let Some(rest) = query.strip_prefix("secret ") {
+            let parts: Vec<&str> = rest.splitn(3, ' ').collect();
+            let sender_id = parts.first().and_then(|s| s.parse::<i64>().ok()).unwrap_or(from_id);
+            let target_id = parts.get(1).and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+            let target_name = escape_html(parts.get(2).copied().unwrap_or("User"));
+            vec![article_result(
+                "secret_0",
+                "🔏 Pesan Rahasia",
+                &format!("Pesan rahasia untuk {target_name}"),
+                &format!(
+                    "🔏 <b>Pesan Rahasia untuk <a href=\"tg://user?id={target_id}\">{target_name}</a></b>"
+                ),
+                Some(json!({
+                    "inline_keyboard": [[{
+                        "text": "💬 Buka Pesan Rahasia",
+                        "callback_data": format!("read {sender_id} {target_id}")
+                    }]]
+                })),
+            )]
+        } else if let Some(rest) = query.strip_prefix("suit_lobby ") {
+            let parts: Vec<&str> = rest.splitn(3, ' ').collect();
+            let p1 = parts.first().and_then(|s| s.parse::<i64>().ok()).unwrap_or(from_id);
+            let p2 = parts.get(1).and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+            let opp_name = escape_html(parts.get(2).copied().unwrap_or("Lawan"));
+            vec![article_result(
+                "suit_0",
+                "✊✌️✋ Tantangan Suit PvP",
+                &format!("Tantang {opp_name} main Suit!"),
+                &format!(
+                    "✊✌️✋ <b>Tantangan Suit PvP!</b>\n\n\
+                     <a href=\"tg://user?id={p1}\">Penantang</a> vs <a href=\"tg://user?id={p2}\">{opp_name}</a>\n\
+                     Pilih gerakanmu lewat tombol di bawah!"
+                ),
+                Some(json!({
+                    "inline_keyboard": [[
+                        {"text": "✊ Batu", "callback_data": format!("suit:{p1}:{p2}:batu")},
+                        {"text": "✌️ Gunting", "callback_data": format!("suit:{p1}:{p2}:gunting")},
+                        {"text": "✋ Kertas", "callback_data": format!("suit:{p1}:{p2}:kertas")}
+                    ]]
+                })),
+            )]
+        } else if let Some(rest) = query.strip_prefix("lobby_") {
+            let chat_id = rest.trim().parse::<i64>().unwrap_or(from_id);
+            vec![article_result(
+                "uno_0",
+                "🃏 UNO Game Lobby",
+                "Mulai lobby UNO interaktif di grup",
+                "🃏 <b>UNO Game Lobby (Cilik v2)</b>\n\nTekan <b>Gabung</b> untuk ikut bermain (min. 2 pemain), lalu tekan <b>Mulai</b>!",
+                Some(json!({
+                    "inline_keyboard": [
+                        [
+                            {"text": "➕ Gabung UNO", "callback_data": format!("uno:join:{chat_id}")},
+                            {"text": "▶️ Mulai Game", "callback_data": format!("uno:start:{chat_id}")}
+                        ],
+                        [
+                            {"text": "🃏 Tarik Kartu / Main", "callback_data": format!("uno:play:{chat_id}")}
+                        ]
+                    ]
+                })),
+            )]
+        } else if let Some(url) = query.strip_prefix("tg_m ") {
+            let clean_url = url.trim();
+            let url_html = escape_html(clean_url);
+            vec![article_result(
+                "tgm_0",
+                "🌐 Link Publik Siap",
+                clean_url,
+                &format!("✅ <b>Berhasil diunggah!</b>\n🔗 <code>{url_html}</code>"),
+                Some(json!({
+                    "inline_keyboard": [[
+                        {"text": "🌐 Buka Link", "url": clean_url}
+                    ]]
+                })),
+            )]
+        } else if let Some(rest) = query.strip_prefix("info_user ") {
+            let parts: Vec<&str> = rest.splitn(4, '|').collect();
+            let uid = escape_html(parts.first().copied().unwrap_or("0"));
+            let uname = escape_html(parts.get(1).copied().unwrap_or("-"));
+            let flags = escape_html(parts.get(2).copied().unwrap_or("-"));
+            let name = escape_html(parts.get(3).copied().unwrap_or("User"));
+            vec![article_result(
+                "whois_0",
+                &format!("👤 User Info: {name}"),
+                &format!("ID: {uid}"),
+                &format!(
+                    "<b>👤 User Info</b>\n\n\
+                     • <b>ID:</b> <code>{uid}</code>\n\
+                     • <b>Nama:</b> {name}\n\
+                     • <b>Username:</b> <code>{uname}</code>\n\
+                     • <b>Status:</b> <code>{flags}</code>"
+                ),
+                Some(json!({
+                    "inline_keyboard": [[
+                        {"text": "👤 Buka Profil", "url": format!("tg://user?id={uid}")}
+                    ]]
+                })),
+            )]
+        } else if let Some(rest) = query.strip_prefix("logsreceive ") {
+            let parts: Vec<&str> = rest.splitn(3, '|').collect();
+            let chat_id = escape_html(parts.first().copied().unwrap_or("0"));
+            let sender = escape_html(parts.get(1).copied().unwrap_or("User"));
+            let snippet = escape_html(parts.get(2).copied().unwrap_or(""));
+            vec![article_result(
+                "log_0",
+                "🔔 Mention Logger",
+                &sender,
+                &format!(
+                    "🔔 <b>Mention Baru di Grup</b>\n\
+                     • <b>Pengirim:</b> {sender}\n\
+                     • <b>Chat ID:</b> <code>{chat_id}</code>\n\
+                     • <b>Pesan:</b>\n{snippet}"
+                ),
+                Some(json!({
+                    "inline_keyboard": [[
+                        {"text": "⚙️ Pengaturan Logger", "callback_data": format!("setting:open:{from_id}")}
+                    ]]
+                })),
+            )]
+        } else if let Some(rest) = query.strip_prefix("pmpermit ") {
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            let owner_uid = parts.first().copied().unwrap_or("0");
+            let warns = parts.get(1).copied().unwrap_or("1");
+            vec![article_result(
+                "pmp_0",
+                "🛡️ PM Security",
+                &format!("Peringatan {warns}/5"),
+                &format!(
+                    "🛡️ <b>PM Security</b> (Peringatan <code>{warns}/5</code>)\n\n\
+                     Halo! Pemilik akun mengaktifkan perlindungan PM. Mohon tunggu persetujuan dan jangan spam."
+                ),
+                Some(json!({
+                    "inline_keyboard": [[
+                        {"text": "💬 Hubungi Pemilik", "url": format!("tg://user?id={owner_uid}")}
+                    ]]
+                })),
+            )]
+        } else if query.eq_ignore_ascii_case("setting_ubotmu") {
+            let (html, markup) = self.build_settings_panel(from_id).await;
+            vec![article_result(
+                "setting_0",
+                "⚙️ Pengaturan Userbot",
+                "Atur PM Permit, Logs, dan LogDel",
+                &html,
+                Some(markup),
+            )]
+        } else if query.starts_with("markdown_help") {
+            vec![article_result(
+                "md_0",
+                "📝 Panduan Format Markdown & HTML",
+                "Cara memformat Notes & Filter",
+                "<b>📝 Panduan Format Pesan</b>\n\n\
+                 • <b>Tebal:</b> <code>&lt;b&gt;teks&lt;/b&gt;</code>\n\
+                 • <i>Miring:</i> <code>&lt;i&gt;teks&lt;/i&gt;</code>\n\
+                 • <code>Monospace:</code> <code>&lt;code&gt;teks&lt;/code&gt;</code>\n\
+                 • <u>Garis bawah:</u> <code>&lt;u&gt;teks&lt;/u&gt;</code>\n\
+                 • <s>Coret:</s> <code>&lt;s&gt;teks&lt;/s&gt;</code>\n\
+                 • <a href=\"https://t.me/ciliksmallbot\">Tautan:</a> <code>&lt;a href=\"url\"&gt;teks&lt;/a&gt;</code>",
+                None,
+            )]
+        } else if query.starts_with("pdftoimg") {
+            let bot_uname = &self.config.username_bot;
+            vec![article_result(
+                "pdf2img_0",
+                "🖼️ Konversi PDF ke Gambar",
+                "Ubah file PDF menjadi gambar JPEG",
+                "<b>Silakan kirim file PDF yang ingin dikonversi ke gambar di bot.</b>",
+                Some(json!({
+                    "inline_keyboard": [[
+                        {"text": "📂 Kirim File PDF", "url": format!("https://t.me/{bot_uname}?start=pdftoimg")}
+                    ]]
+                })),
+            )]
+        } else if query.starts_with("imgtopdf") {
+            let bot_uname = &self.config.username_bot;
+            vec![article_result(
+                "img2pdf_0",
+                "📄 Gabungkan Foto ke PDF",
+                "Gabungkan beberapa foto menjadi 1 file PDF",
+                "<b>Silakan kirim foto-foto yang ingin dikonversi ke PDF di bot.</b>",
+                Some(json!({
+                    "inline_keyboard": [[
+                        {"text": "📂 Kirim Foto", "url": format!("https://t.me/{bot_uname}?start=imgtopdf")}
+                    ]]
+                })),
+            )]
+        } else {
+            let (html, markup) = build_help_menu_page(0);
+            vec![article_result(
+                "help_default",
+                "📚 Menu Bantuan Cilik SmallUbot v2",
+                "Buka menu bantuan interaktif",
+                html,
+                Some(markup),
+            )]
+        };
+
+        let resp = self
+            .http
+            .post(self.api_url("answerInlineQuery"))
+            .json(&json!({
+                "inline_query_id": iq_id,
+                "results": results,
+                "cache_time": 0,
+                "is_personal": true
+            }))
+            .send()
+            .await;
+
+        if let Ok(r) = resp {
+            if !r.status().is_success() {
+                let body = r.text().await.unwrap_or_default();
+                warn!(query, body = %body, "answerInlineQuery returned error");
+            }
+        }
+    }
+
+    pub async fn handle_calc_callback(&self, cb_id: &str, key: &str, token: &str, target: &EditTarget) {
+        let mut expr = self
+            .calc_buffers
+            .get(key)
+            .map(|v| v.0.clone())
+            .unwrap_or_default();
+
+        match token {
+            "C" => expr.clear(),
+            "DEL" => {
+                expr.pop();
+            }
+            "=" => {
+                if !expr.is_empty() {
+                    match eval_math_expr(&expr) {
+                        Ok(val) => {
+                            let formatted = if val.fract().abs() < 1e-10 {
+                                format!("{:.0}", val)
+                            } else {
+                                format!("{:.6}", val)
+                                    .trim_end_matches('0')
+                                    .trim_end_matches('.')
+                                    .to_string()
+                            };
+                            expr = formatted;
+                        }
+                        Err(_) => {
+                            self.answer_callback(cb_id, "❌ Ekspresi tidak valid!", true).await;
+                            return;
+                        }
+                    }
+                }
+            }
+            ch => {
+                if expr.len() < 48 {
+                    expr.push_str(ch);
+                }
+            }
+        }
+
+        self.calc_buffers
+            .insert(key.to_string(), (expr.clone(), Instant::now()));
+        self.answer_callback(cb_id, "", false).await;
+        let display = if expr.is_empty() {
+            "0".to_string()
+        } else {
+            escape_html(&expr)
+        };
+        self.edit_target_html(
+            target,
+            &format!("🧮 <b>Kalkulator Cilik v2</b>\n\n<code>{display}</code>"),
+            Some(build_calc_keyboard()),
+        )
+        .await;
+    }
+
+    pub async fn handle_font_callback(
+        &self,
+        cb_id: &str,
+        owner_uid: i64,
+        style: &str,
+        target: &EditTarget,
+    ) {
+        let source = self
+            .font_texts
+            .get(&owner_uid)
+            .map(|v| v.0.clone())
+            .unwrap_or_else(|| "Cilik SmallUbot".to_string());
+        let (label, converted) = match style {
+            "bold" => ("Bold", map_unicode_font(&source, 0x1D400, 0x1D41A, Some(0x1D7CE))),
+            "italic" => ("Italic", map_unicode_font(&source, 0x1D434, 0x1D44E, None)),
+            "mono" => ("Monospace", map_unicode_font(&source, 0x1D670, 0x1D68A, Some(0x1D7F6))),
+            "double" => ("Double", map_unicode_font(&source, 0x1D538, 0x1D552, Some(0x1D7D8))),
+            "smallcaps" => ("SmallCaps", to_smallcaps(&source)),
+            _ => ("Normal", source),
+        };
+        let safe_converted = escape_html(&converted);
+        self.answer_callback(cb_id, &format!("✨ Style: {label}"), false).await;
+        self.edit_target_html(
+            target,
+            &format!("✨ <b>Font Generator ({label})</b>\n\n<code>{safe_converted}</code>"),
+            Some(build_font_keyboard(owner_uid)),
+        )
+        .await;
+    }
+
+    pub async fn handle_setting_callback(
+        &self,
+        cb_id: &str,
+        actor_id: i64,
+        owner_uid: i64,
+        action: &str,
+        target: &EditTarget,
+    ) {
+        if actor_id != owner_uid && !self.config.is_admin(actor_id) {
+            self.answer_callback(cb_id, "⛔ Hanya pemilik akun yang dapat mengubah pengaturan ini!", true)
+                .await;
+            return;
+        }
+        match action {
+            "pm" => {
+                let cur = self.clients.hot_cache().is_pmpermit_enabled(owner_uid);
+                let next = !cur;
+                self.clients.hot_cache().set_pmpermit_enabled(owner_uid, next);
+                let _ = self.db.set_pmpermit_enabled(owner_uid, next).await;
+            }
+            "logs" => {
+                let (cur, _) = self.clients.hot_cache().logs_and_spy_flags(owner_uid);
+                let next = !cur;
+                self.clients.hot_cache().set_logs_enabled(owner_uid, next);
+                let _ = self.db.set_user_logs(owner_uid, if next { "on" } else { "off" }).await;
+            }
+            "spy" => {
+                let (_, cur) = self.clients.hot_cache().logs_and_spy_flags(owner_uid);
+                let next = !cur;
+                self.clients.hot_cache().set_spy_enabled(owner_uid, next);
+                let _ = self.db.set_spy_mode(owner_uid, if next { "on" } else { "off" }).await;
+            }
+            _ => {}
+        }
+        self.answer_callback(cb_id, "✅ Pengaturan diperbarui!", false).await;
+        let (html, markup) = self.build_settings_panel(owner_uid).await;
+        self.edit_target_html(target, &html, Some(markup)).await;
+    }
+
+    async fn build_settings_panel(&self, owner_uid: i64) -> (String, Value) {
+        let pm = self.clients.hot_cache().is_pmpermit_enabled(owner_uid);
+        let (logs, spy) = self.clients.hot_cache().logs_and_spy_flags(owner_uid);
+        let badge = |b: bool| if b { "✅ ON" } else { "❌ OFF" };
+        let html = format!(
+            "⚙️ <b>Pengaturan Cepat Userbot</b>\n\n\
+             • <b>PM Permit:</b> {}\n\
+             • <b>TagMention Logs:</b> {}\n\
+             • <b>LogDel / TTL Spy:</b> {}",
+            badge(pm),
+            badge(logs),
+            badge(spy)
+        );
+        let markup = json!({
+            "inline_keyboard": [
+                [{"text": format!("🛡️ PM Permit: {}", badge(pm)), "callback_data": format!("setting:pm:{owner_uid}")}],
+                [{"text": format!("🔔 Logs Mention: {}", badge(logs)), "callback_data": format!("setting:logs:{owner_uid}")}],
+                [{"text": format!("🕵️ LogDel Spy: {}", badge(spy)), "callback_data": format!("setting:spy:{owner_uid}")}]
+            ]
+        });
+        (html, markup)
+    }
+}
+
+fn article_result(
+    id: &str,
+    title: &str,
+    description: &str,
+    html: &str,
+    reply_markup: Option<Value>,
+) -> Value {
+    let mut obj = json!({
+        "type": "article",
+        "id": id,
+        "title": title,
+        "description": description,
+        "input_message_content": {
+            "message_text": html,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": true
+        }
+    });
+    if let Some(rm) = reply_markup {
+        obj["reply_markup"] = rm;
+    }
+    obj
+}
+
+fn build_calc_keyboard() -> Value {
+    json!({
+        "inline_keyboard": [
+            [
+                {"text": "7", "callback_data": "calc:7"},
+                {"text": "8", "callback_data": "calc:8"},
+                {"text": "9", "callback_data": "calc:9"},
+                {"text": "÷", "callback_data": "calc:/"}
+            ],
+            [
+                {"text": "4", "callback_data": "calc:4"},
+                {"text": "5", "callback_data": "calc:5"},
+                {"text": "6", "callback_data": "calc:6"},
+                {"text": "×", "callback_data": "calc:*"}
+            ],
+            [
+                {"text": "1", "callback_data": "calc:1"},
+                {"text": "2", "callback_data": "calc:2"},
+                {"text": "3", "callback_data": "calc:3"},
+                {"text": "-", "callback_data": "calc:-"}
+            ],
+            [
+                {"text": "C", "callback_data": "calc:C"},
+                {"text": "0", "callback_data": "calc:0"},
+                {"text": ".", "callback_data": "calc:."},
+                {"text": "+", "callback_data": "calc:+"}
+            ],
+            [
+                {"text": "⌫", "callback_data": "calc:DEL"},
+                {"text": "=", "callback_data": "calc:="}
+            ]
+        ]
+    })
+}
+
+fn build_font_keyboard(owner_uid: i64) -> Value {
+    json!({
+        "inline_keyboard": [
+            [
+                {"text": "𝐁𝐨𝐥𝐝", "callback_data": format!("font:{owner_uid}:bold")},
+                {"text": "𝐼𝑡𝑎𝑙𝑖𝑐", "callback_data": format!("font:{owner_uid}:italic")},
+                {"text": "𝙼𝚘𝚗𝚘", "callback_data": format!("font:{owner_uid}:mono")}
+            ],
+            [
+                {"text": "𝔻𝕠𝕦𝕓𝕝𝕖", "callback_data": format!("font:{owner_uid}:double")},
+                {"text": "ꜱᴍᴀʟʟᴄᴀᴘꜱ", "callback_data": format!("font:{owner_uid}:smallcaps")},
+                {"text": "Normal", "callback_data": format!("font:{owner_uid}:normal")}
+            ]
+        ]
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calc_and_font_keyboards_are_valid_inline_markup() {
+        let calc = build_calc_keyboard();
+        let rows = calc["inline_keyboard"].as_array().unwrap();
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[4][1]["callback_data"], "calc:=");
+
+        let font = build_font_keyboard(12345);
+        let frows = font["inline_keyboard"].as_array().unwrap();
+        assert_eq!(frows.len(), 2);
+        assert_eq!(frows[0][0]["callback_data"], "font:12345:bold");
+        assert_eq!(frows[1][1]["callback_data"], "font:12345:smallcaps");
+    }
+
+    #[test]
+    fn article_result_builds_html_payload_with_optional_markup() {
+        let res = article_result(
+            "help_0",
+            "Menu",
+            "Desc",
+            "<b>Halo</b>",
+            Some(build_calc_keyboard()),
+        );
+        assert_eq!(res["type"], "article");
+        assert_eq!(res["id"], "help_0");
+        assert_eq!(res["input_message_content"]["parse_mode"], "HTML");
+        assert!(res.get("reply_markup").is_some());
+
+        let plain = article_result("md_0", "MD", "Desc", "<i>ok</i>", None);
+        assert!(plain.get("reply_markup").is_none());
+    }
+
+    #[test]
+    fn edit_target_keys_distinguish_chat_and_inline_messages() {
+        let chat = EditTarget::Chat {
+            chat_id: -100123,
+            message_id: 99,
+        };
+        let inline = EditTarget::Inline("AQAAinlineID".to_string());
+        assert_eq!(chat.key(), "c:-100123:99");
+        assert_eq!(inline.key(), "i:AQAAinlineID");
+    }
+}

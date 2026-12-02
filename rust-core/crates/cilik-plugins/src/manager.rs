@@ -1,0 +1,732 @@
+use crate::command::parse_command;
+use crate::hot_cache::{ClientHotCache, ResourceGuard};
+use crate::plugins::{
+    afk_pm, autoreact, dispatch_command, fun_anim, gcast, notes_filters, social_games,
+    CommandContext,
+};
+use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
+use cilik_config::AppConfig;
+use cilik_copy::CopyEngine;
+use cilik_db::{AppDatabase, UserbotRecord};
+use cilik_session::memory_session_from_kurigram_string;
+use cilik_vc_client::VcSidecarClient;
+use dashmap::DashMap;
+use grammers_client::update::Update;
+use grammers_client::Client;
+use grammers_mtsender::{SenderPool, UpdatesConfiguration};
+use grammers_session::types::PeerRef;
+use serde::Serialize;
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::broadcast;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+use tracing::{error, info, warn};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ClientRuntimeInfo {
+    pub user_id: i64,
+    pub api_id: i32,
+    pub online: bool,
+    pub uptime_secs: u64,
+}
+
+struct RunningClient {
+    user_id: i64,
+    api_id: i32,
+    client: Client,
+    cancel: CancellationToken,
+    started_at: Instant,
+    runner_task: JoinHandle<()>,
+    updates_task: JoinHandle<()>,
+    supervisor_task: JoinHandle<()>,
+}
+
+impl RunningClient {
+    fn shutdown(&self) {
+        self.cancel.cancel();
+        self.client.disconnect();
+        self.updates_task.abort();
+        self.supervisor_task.abort();
+        self.runner_task.abort();
+    }
+}
+
+/// Single-process Multi-Tenant Userbot Manager.
+///
+/// Replaces v1's multi-process systemd `scale_workers()` architecture:
+/// - Runs 200-500+ Telegram MTProto clients inside ONE Tokio process
+/// - Live `grammers` `UpdateStream` per client executing all Wave-1 & Wave-2 plugins
+/// - Instant hot-add & hot-remove without restarting any other userbot
+/// - Staggered cold-boot rate limiting (safe when moving to a fresh VPS IP)
+#[derive(Clone)]
+pub struct ClientManager {
+    config: Arc<AppConfig>,
+    db: AppDatabase,
+    copy_engine: CopyEngine,
+    vc_client: VcSidecarClient,
+    http: reqwest::Client,
+    clients: Arc<DashMap<i64, RunningClient>>,
+    prefixes: Arc<DashMap<i64, Vec<String>>>,
+    expiry_cache: Arc<DashMap<i64, Option<DateTime<Utc>>>>,
+    hot_cache: ClientHotCache,
+    guard: ResourceGuard,
+    inline_bot_peers: Arc<DashMap<i64, PeerRef>>,
+    tagall_tokens: Arc<DashMap<(i64, i64), CancellationToken>>,
+    pm_warns: Arc<DashMap<(i64, i64), (u32, Instant)>>,
+    passive_cooldowns: Arc<DashMap<(i64, i64, &'static str), Instant>>,
+    log_tx: broadcast::Sender<String>,
+}
+
+impl ClientManager {
+    pub fn new(
+        config: Arc<AppConfig>,
+        db: AppDatabase,
+        copy_engine: CopyEngine,
+        vc_client: VcSidecarClient,
+        log_tx: broadcast::Sender<String>,
+    ) -> Self {
+        let guard = ResourceGuard::new(
+            config.ffmpeg_max_concurrent,
+            config.daily_api_quota_small,
+            config.daily_api_quota_pro,
+        );
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36")
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self {
+            config,
+            db,
+            copy_engine,
+            vc_client,
+            http,
+            clients: Arc::new(DashMap::new()),
+            prefixes: Arc::new(DashMap::new()),
+            expiry_cache: Arc::new(DashMap::new()),
+            hot_cache: ClientHotCache::new(),
+            guard,
+            inline_bot_peers: Arc::new(DashMap::new()),
+            tagall_tokens: Arc::new(DashMap::new()),
+            pm_warns: Arc::new(DashMap::new()),
+            passive_cooldowns: Arc::new(DashMap::new()),
+            log_tx,
+        }
+    }
+
+    /// Shared pooled HTTP client across all plugins (avoids per-command TLS store allocation).
+    pub fn http(&self) -> &reqwest::Client {
+        &self.http
+    }
+
+    pub fn client_cancel_token(&self, user_id: i64) -> Option<CancellationToken> {
+        self.clients.get(&user_id).map(|c| c.cancel.clone())
+    }
+
+    pub fn get_cached_inline_bot(&self, user_id: i64) -> Option<PeerRef> {
+        self.inline_bot_peers.get(&user_id).map(|r| *r)
+    }
+
+    pub fn set_cached_inline_bot(&self, user_id: i64, bot_ref: PeerRef) {
+        self.inline_bot_peers.insert(user_id, bot_ref);
+    }
+
+    pub fn clear_cached_inline_bot(&self, user_id: i64) {
+        self.inline_bot_peers.remove(&user_id);
+    }
+
+    /// Per-(owner, peer, kind) cooldown guard for passive listeners (AFK / PM Permit) to prevent FloodWait spam.
+    /// Returns `true` if allowed to send now, `false` if still cooling down.
+    pub fn check_and_set_cooldown(
+        &self,
+        owner_uid: i64,
+        peer_uid: i64,
+        kind: &'static str,
+        cooldown: Duration,
+    ) -> bool {
+        let now = Instant::now();
+        let key = (owner_uid, peer_uid, kind);
+        if let Some(prev) = self.passive_cooldowns.get(&key) {
+            if now.duration_since(*prev) < cooldown {
+                return false;
+            }
+        }
+        self.passive_cooldowns.insert(key, now);
+        true
+    }
+
+    /// Periodically evict stale in-memory warn/cooldown entries to guarantee bounded RAM usage.
+    pub fn prune_ephemeral_caches(&self) {
+        let now = Instant::now();
+        self.pm_warns
+            .retain(|_, (_, ts)| now.duration_since(*ts) < Duration::from_secs(3600));
+        self.passive_cooldowns
+            .retain(|_, ts| now.duration_since(*ts) < Duration::from_secs(600));
+    }
+
+    pub fn hot_cache(&self) -> &ClientHotCache {
+        &self.hot_cache
+    }
+
+    pub fn guard(&self) -> &ResourceGuard {
+        &self.guard
+    }
+
+    pub fn config(&self) -> &AppConfig {
+        &self.config
+    }
+
+    pub fn db(&self) -> &AppDatabase {
+        &self.db
+    }
+
+    pub fn copy_engine(&self) -> &CopyEngine {
+        &self.copy_engine
+    }
+
+    pub fn vc_client(&self) -> &VcSidecarClient {
+        &self.vc_client
+    }
+
+    pub fn get_prefixes(&self, user_id: i64) -> Vec<String> {
+        self.prefixes
+            .get(&user_id)
+            .map(|p| p.clone())
+            .unwrap_or_else(|| vec![".".into(), "-".into(), "!".into(), "^".into()])
+    }
+
+    pub fn set_prefixes_cache(&self, user_id: i64, prefixes: Vec<String>) {
+        self.prefixes.insert(user_id, prefixes);
+    }
+
+    pub fn set_expiry_cache(&self, user_id: i64, expiry: Option<DateTime<Utc>>) {
+        self.expiry_cache.insert(user_id, expiry);
+    }
+
+    /// O(1) in-memory real-time expiry check evaluated on every command/update.
+    pub fn is_user_expired_now(&self, user_id: i64, now: DateTime<Utc>) -> bool {
+        if self.config.is_admin(user_id) {
+            return false;
+        }
+        match self.expiry_cache.get(&user_id) {
+            Some(entry) => is_subscription_expired(*entry, now),
+            None => false,
+        }
+    }
+
+    /// Verify from MongoDB that `user_id` has a valid future expiry before booting/restarting.
+    /// Automatically purges expired records so expired sessions can never be revived.
+    pub async fn verify_and_cache_subscription(&self, user_id: i64) -> Result<()> {
+        if self.config.is_admin(user_id) {
+            self.expiry_cache.insert(user_id, None);
+            return Ok(());
+        }
+        let exp = self.db.get_date_end(user_id).await?;
+        self.expiry_cache.insert(user_id, exp);
+        if is_subscription_expired(exp, Utc::now()) {
+            self.purge_expired_client(user_id).await;
+            anyhow::bail!("Masa aktif userbot {user_id} telah berakhir atau tidak terdaftar");
+        }
+        Ok(())
+    }
+
+    /// Immediately unload an expired client from memory and remove all active/premium DB records.
+    pub async fn purge_expired_client(&self, user_id: i64) {
+        self.hot_remove_client(user_id).await;
+        let _ = self.db.remove_ubot(user_id).await;
+        let _ = self.db.remove_active_client(user_id).await;
+        let _ = self.db.remove_date_end(user_id).await;
+        let _ = self.db.remove_prem(user_id).await;
+        self.emit_log(format!("[INFO] Client {user_id} dihentikan karena masa aktif habis"));
+    }
+
+    pub fn register_tagall(&self, user_id: i64, chat_id: i64) -> CancellationToken {
+        let tok = CancellationToken::new();
+        if let Some((_, old)) = self.tagall_tokens.remove(&(user_id, chat_id)) {
+            old.cancel();
+        }
+        self.tagall_tokens.insert((user_id, chat_id), tok.clone());
+        tok
+    }
+
+    pub fn cancel_tagall(&self, user_id: i64, chat_id: i64) -> bool {
+        if let Some((_, tok)) = self.tagall_tokens.remove(&(user_id, chat_id)) {
+            tok.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn clear_tagall(&self, user_id: i64, chat_id: i64) {
+        self.tagall_tokens.remove(&(user_id, chat_id));
+    }
+
+    pub fn increment_pm_warns(&self, owner_uid: i64, peer_uid: i64) -> u32 {
+        let now = Instant::now();
+        let mut entry = self.pm_warns.entry((owner_uid, peer_uid)).or_insert((0, now));
+        entry.0 += 1;
+        entry.1 = now;
+        entry.0
+    }
+
+    pub fn reset_pm_warns(&self, owner_uid: i64, peer_uid: i64) {
+        self.pm_warns.remove(&(owner_uid, peer_uid));
+    }
+
+    pub fn emit_log(&self, line: String) {
+        let _ = self.log_tx.send(line);
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.clients.len()
+    }
+
+    pub fn is_online(&self, user_id: i64) -> bool {
+        self.clients.contains_key(&user_id)
+    }
+
+    pub fn list_runtime_info(&self) -> Vec<ClientRuntimeInfo> {
+        self.clients
+            .iter()
+            .map(|e| ClientRuntimeInfo {
+                user_id: e.user_id,
+                api_id: e.api_id,
+                online: true,
+                uptime_secs: e.started_at.elapsed().as_secs(),
+            })
+            .collect()
+    }
+
+    /// Cold-boot all userbots from MongoDB with staggered pacing (`stagger_clients_per_sec`).
+    pub async fn boot_all_staggered(&self) -> Result<()> {
+        let bots = self.db.get_userbots().await?;
+        let total = bots.len();
+        let rate = self.config.stagger_clients_per_sec.max(1);
+        let delay = Duration::from_millis((1000 / rate as u64).max(20));
+
+        info!(
+            total,
+            rate_per_sec = rate,
+            "Starting staggered cold-boot for all userbot clients"
+        );
+        self.emit_log(format!(
+            "[INFO] Staggered cold-boot: loading {total} clients ({rate}/sec)"
+        ));
+
+        for bot in bots {
+            let uid = bot.user_id;
+            if let Err(err) = self.hot_add_client(bot).await {
+                error!(user_id = uid, error = %err, "Failed to start userbot during boot");
+                self.emit_log(format!("[ERROR] Client {uid} failed to start: {err}"));
+            }
+            tokio::time::sleep(delay).await;
+        }
+
+        info!(
+            loaded = self.clients.len(),
+            total,
+            "Staggered cold-boot finished"
+        );
+        Ok(())
+    }
+
+    /// Start a single userbot immediately (with live `UpdateStream`!) without touching other clients.
+    pub async fn hot_add_client(&self, record: UserbotRecord) -> Result<()> {
+        let uid = record.user_id;
+        // Strict expiry gate BEFORE connecting to Telegram MTProto (blocks expired cold-boot & /control restart)
+        self.verify_and_cache_subscription(uid).await?;
+        self.hot_remove_client(uid).await;
+
+        let (session, decoded) = memory_session_from_kurigram_string(&record.session_string)
+            .with_context(|| format!("Invalid Kurigram session_string for user {uid}"))?;
+
+        let api_id = if record.api_id > 0 {
+            record.api_id
+        } else {
+            decoded.api_id as i32
+        };
+
+        let SenderPool {
+            runner,
+            updates,
+            handle,
+        } = SenderPool::new(Arc::clone(&session), api_id);
+        let client = Client::new(handle);
+
+        let cancel = CancellationToken::new();
+        let runner_cancel = cancel.clone();
+        let runner_task = tokio::spawn(async move {
+            tokio::select! {
+                _ = runner_cancel.cancelled() => {}
+                _ = runner.run() => {}
+            }
+        });
+
+        let is_authorized = tokio::time::timeout(Duration::from_secs(15), client.is_authorized())
+            .await
+            .context("Timed out checking client authorization")?
+            .context("RPC error while checking client authorization")?;
+
+        if !is_authorized {
+            client.disconnect();
+            runner_task.abort();
+            self.mark_session_revoked(uid).await;
+            anyhow::bail!("Session for user {uid} is unauthorized/revoked");
+        }
+
+        let my_username = client
+            .get_me()
+            .await
+            .ok()
+            .and_then(|u| u.username().map(|s| s.to_string()));
+
+        let user_prefixes = self.db.get_prefixes(uid).await.unwrap_or_else(|_| {
+            vec![".".into(), "-".into(), "!".into(), "^".into()]
+        });
+        self.prefixes.insert(uid, user_prefixes);
+        self.hot_cache.load_user(&self.db, uid).await;
+        let _ = self.db.add_active_client(uid).await;
+
+        // Live Telegram UpdateStream loop for this userbot client!
+        let upd_mgr = self.clone();
+        let upd_client = client.clone();
+        let upd_cancel = cancel.clone();
+        let updates_task = tokio::spawn(async move {
+            let mut stream = match upd_client
+                .stream_updates(
+                    updates,
+                    UpdatesConfiguration {
+                        catch_up: false,
+                        ..Default::default()
+                    },
+                )
+                .await
+            {
+                Ok(s) => s,
+                Err(e) => {
+                    error!(user_id = uid, error = %e, "Failed initializing UpdateStream");
+                    return;
+                }
+            };
+
+            loop {
+                let next_upd = tokio::select! {
+                    _ = upd_cancel.cancelled() => break,
+                    res = stream.next() => res,
+                };
+
+                let update = match next_upd {
+                    Ok(u) => u,
+                    Err(e) => {
+                        let emsg = e.to_string();
+                        if is_fatal_auth_error(&emsg) {
+                            warn!(user_id = uid, error = %emsg, "UpdateStream detected revoked/fatal session immediately");
+                            upd_mgr.mark_session_revoked(uid).await;
+                            upd_mgr.hot_remove_client(uid).await;
+                            break;
+                        }
+                        continue;
+                    }
+                };
+
+                if let Update::NewMessage(msg_upd) = update {
+                    let msg = msg_upd.into_inner();
+                    let mgr_ref = upd_mgr.clone();
+                    let cli_ref = upd_client.clone();
+                    let uname_ref = my_username.clone();
+                    tokio::spawn(async move {
+                        mgr_ref
+                            .handle_new_message(uid, cli_ref, msg, uname_ref)
+                            .await;
+                    });
+                }
+            }
+        });
+
+        let sup_mgr = self.clone();
+        let sup_client = client.clone();
+        let sup_cancel = cancel.clone();
+        let supervisor_task = tokio::spawn(async move {
+            sup_mgr
+                .run_client_health_supervisor(uid, sup_client, sup_cancel)
+                .await;
+        });
+
+        self.clients.insert(
+            uid,
+            RunningClient {
+                user_id: uid,
+                api_id,
+                client,
+                cancel,
+                started_at: Instant::now(),
+                runner_task,
+                updates_task,
+                supervisor_task,
+            },
+        );
+
+        info!(user_id = uid, "Client hot-added with live UpdateStream");
+        self.emit_log(format!("[INFO] Client {uid} online"));
+        Ok(())
+    }
+
+    async fn handle_new_message(
+        &self,
+        owner_uid: i64,
+        client: Client,
+        msg: grammers_client::message::Message,
+        my_username: Option<String>,
+    ) {
+        // Real-time zero-grace expiry enforcement: the exact second expiry passes, stop & unload immediately!
+        if self.is_user_expired_now(owner_uid, Utc::now()) {
+            let mgr_c = self.clone();
+            tokio::spawn(async move {
+                mgr_c.purge_expired_client(owner_uid).await;
+            });
+            return;
+        }
+
+        if msg.via_bot_id().is_some() {
+            return;
+        }
+
+        let is_self = msg.outgoing();
+        let sender_uid = msg.sender_id().map(|p| p.bare_id_unchecked());
+
+        // Check command execution for owner OR authorized SUDO users (O(1) RAM lookup!)
+        let is_sudo = if is_self {
+            true
+        } else if let Some(sid) = sender_uid {
+            self.hot_cache.is_sudo(owner_uid, sid)
+        } else {
+            false
+        };
+
+        if is_sudo {
+            let prefixes = self.get_prefixes(owner_uid);
+            if let Some(cmd) = parse_command(msg.text(), &prefixes, my_username.as_deref()) {
+                // Auto-clear AFK only when owner is actually AFK (zero unnecessary DB writes!)
+                if is_self && cmd.name != "afk" && self.hot_cache.get_afk(owner_uid).is_some() {
+                    self.hot_cache.set_afk(owner_uid, None);
+                    let _ = self.db.clear_afk(owner_uid).await;
+                }
+                let ctx = CommandContext {
+                    mgr: self,
+                    client: &client,
+                    user_id: owner_uid,
+                    msg: &msg,
+                    cmd,
+                };
+                dispatch_command(ctx).await;
+                return;
+            }
+        }
+
+        // If owner sent a normal message -> check *anim trigger & auto-clear AFK only if cached AFK
+        if is_self {
+            if self.hot_cache.get_afk(owner_uid).is_some() {
+                self.hot_cache.set_afk(owner_uid, None);
+                let _ = self.db.clear_afk(owner_uid).await;
+            }
+            let _ = fun_anim::handle_custom_anim_trigger(self, owner_uid, &msg).await;
+            return;
+        }
+
+        // Incoming message from someone else -> AutoReact, Logger/Spy, AFK auto-reply, PM Permit guard, & Filter triggers
+        autoreact::handle_incoming_autoreact(self, &client, owner_uid, &msg).await;
+        social_games::handle_incoming_logger(self, &client, owner_uid, &msg).await;
+        afk_pm::handle_incoming_afk_and_pm(self, &client, owner_uid, &msg).await;
+        notes_filters::handle_incoming_filters(self, owner_uid, &msg).await;
+    }
+
+    pub async fn hot_remove_client(&self, user_id: i64) {
+        if let Some((_, running)) = self.clients.remove(&user_id) {
+            running.shutdown();
+            self.prefixes.remove(&user_id);
+            self.expiry_cache.remove(&user_id);
+            self.hot_cache.remove_user(user_id);
+            self.inline_bot_peers.remove(&user_id);
+            self.guard.cancel_gcast(user_id);
+            let tag_keys: Vec<(i64, i64)> = self
+                .tagall_tokens
+                .iter()
+                .filter(|e| e.key().0 == user_id)
+                .map(|e| *e.key())
+                .collect();
+            for k in tag_keys {
+                if let Some((_, tok)) = self.tagall_tokens.remove(&k) {
+                    tok.cancel();
+                }
+            }
+            info!(user_id, "Client hot-removed cleanly");
+            self.emit_log(format!("[INFO] Client {user_id} stopped"));
+        }
+    }
+
+    /// Real Admin Dashboard Gcast across all online userbots!
+    pub async fn broadcast_all_clients(&self, text: String) {
+        let active: Vec<(i64, Client, CancellationToken)> = self
+            .clients
+            .iter()
+            .map(|e| (e.user_id, e.client.clone(), e.cancel.clone()))
+            .collect();
+
+        for (uid, client, cancel) in active {
+            let db = self.db.clone();
+            let global_bl = self.config.blacklist_chat.clone();
+            let txt = text.clone();
+            tokio::spawn(async move {
+                let user_bl: HashSet<i64> = db
+                    .get_gcast_blacklist(uid)
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect();
+                let (done, failed) =
+                    gcast::run_gcast_for_client(&client, &txt, None, &global_bl, &user_bl, &cancel)
+                        .await;
+                info!(user_id = uid, done, failed, "Dashboard worker broadcast finished");
+            });
+        }
+    }
+
+    pub async fn shutdown_all(&self) {
+        let uids: Vec<i64> = self.clients.iter().map(|e| *e.key()).collect();
+        info!(count = uids.len(), "Gracefully disconnecting all userbot clients");
+        for uid in uids {
+            self.hot_remove_client(uid).await;
+        }
+    }
+
+    async fn run_client_health_supervisor(
+        &self,
+        user_id: i64,
+        client: Client,
+        cancel: CancellationToken,
+    ) {
+        let mut interval = tokio::time::interval(Duration::from_secs(120));
+        interval.tick().await;
+
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => break,
+                _ = interval.tick() => {
+                    // Refresh expiry from MongoDB so external DB edits take effect cleanly
+                    if !self.config.is_admin(user_id) {
+                        if let Ok(exp) = self.db.get_date_end(user_id).await {
+                            self.set_expiry_cache(user_id, exp);
+                            if is_subscription_expired(exp, Utc::now()) {
+                                warn!(user_id, "Health check detected expired subscription — unloading");
+                                self.purge_expired_client(user_id).await;
+                                break;
+                            }
+                        }
+                    }
+
+                    match tokio::time::timeout(Duration::from_secs(15), client.is_authorized()).await {
+                        Ok(Ok(true)) => {}
+                        Ok(Ok(false)) => {
+                            warn!(user_id, "Health check detected revoked session");
+                            self.mark_session_revoked(user_id).await;
+                            self.hot_remove_client(user_id).await;
+                            break;
+                        }
+                        Ok(Err(e)) => {
+                            let msg = e.to_string();
+                            if is_fatal_auth_error(&msg) {
+                                warn!(user_id, error = %msg, "Health check fatal auth error — cleaning up");
+                                self.mark_session_revoked(user_id).await;
+                                self.hot_remove_client(user_id).await;
+                                break;
+                            }
+                            warn!(user_id, error = %msg, "Transient health check error");
+                        }
+                        Err(_) => {
+                            warn!(user_id, "Health check timed out");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    async fn mark_session_revoked(&self, user_id: i64) {
+        let _ = self.db.remove_ubot(user_id).await;
+        let _ = self.db.remove_active_client(user_id).await;
+        let _ = self.db.add_revoked(user_id).await;
+
+        // Only re-open `/buatbot` (`prem`) if the user still has active remaining time (or is admin)!
+        let still_active = if self.config.is_admin(user_id) {
+            true
+        } else {
+            let exp = self.db.get_date_end(user_id).await.ok().flatten();
+            !is_subscription_expired(exp, Utc::now())
+        };
+        if still_active {
+            let _ = self.db.add_prem(user_id).await;
+        } else {
+            let _ = self.db.remove_prem(user_id).await;
+        }
+
+        self.emit_log(format!(
+            "[WARN] Session revoked & cleaned up for user {user_id} (re-deploy allowed: {still_active})"
+        ));
+    }
+}
+
+/// Detect fatal MTProto authorization errors indicating the user terminated/revoked the session.
+pub fn is_fatal_auth_error(err_msg: &str) -> bool {
+    let upper = err_msg.to_ascii_uppercase();
+    upper.contains("AUTH_KEY")
+        || upper.contains("SESSION_REVOKED")
+        || upper.contains("SESSION_EXPIRED")
+        || upper.contains("USER_DEACTIVATED")
+}
+
+/// Pure subscription expiry rule for non-admin users:
+/// - `None` (no `date_id` in MongoDB) => EXPIRED (prevents free-forever loophole)
+/// - `Some(exp)` where `now >= exp`   => EXPIRED
+/// - `Some(exp)` where `now < exp`    => ACTIVE
+pub fn is_subscription_expired(expiry: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+    match expiry {
+        None => true,
+        Some(exp) => now >= exp,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration as ChronoDuration;
+
+    #[test]
+    fn subscription_expiry_rule_blocks_missing_and_past_dates() {
+        let now = Utc::now();
+        assert!(is_subscription_expired(None, now));
+        assert!(is_subscription_expired(Some(now), now));
+        assert!(is_subscription_expired(
+            Some(now - ChronoDuration::seconds(1)),
+            now
+        ));
+        assert!(!is_subscription_expired(
+            Some(now + ChronoDuration::seconds(1)),
+            now
+        ));
+    }
+
+    #[test]
+    fn detects_all_fatal_telegram_auth_errors() {
+        assert!(is_fatal_auth_error("RPC error 401: SESSION_REVOKED"));
+        assert!(is_fatal_auth_error("AUTH_KEY_UNREGISTERED"));
+        assert!(is_fatal_auth_error("AUTH_KEY_DUPLICATED"));
+        assert!(is_fatal_auth_error("401 USER_DEACTIVATED_BAN"));
+        assert!(is_fatal_auth_error("SESSION_EXPIRED"));
+        assert!(!is_fatal_auth_error("FLOOD_WAIT_30"));
+        assert!(!is_fatal_auth_error("connection reset by peer"));
+    }
+}

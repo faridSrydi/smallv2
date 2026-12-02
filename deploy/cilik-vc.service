@@ -1,0 +1,19 @@
+[Unit]
+Description=Cilik SmallUbot v2 — Isolated Python ntgcalls Voice Sidecar (MTProto-free)
+After=network.target
+
+[Service]
+Type=simple
+User=cilik
+Group=cilik
+WorkingDirectory=/opt/cilik-v2/vc-sidecar
+EnvironmentFile=/opt/cilik-v2/.env
+ExecStart=/opt/cilik-v2/vc-sidecar/.venv/bin/uvicorn app:app --host 127.0.0.1 --port 9001
+Restart=always
+RestartSec=3
+LimitNOFILE=65535
+# Strict memory cap: if WebRTC leaks memory, ONLY this sidecar restarts — Rust core stays 100% online!
+MemoryMax=1024M
+
+[Install]
+WantedBy=multi-user.target

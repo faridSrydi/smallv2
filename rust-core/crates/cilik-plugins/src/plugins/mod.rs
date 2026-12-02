@@ -1,0 +1,445 @@
+pub mod admin;
+pub mod afk_pm;
+pub mod autoreact;
+pub mod copy_vc;
+pub mod fun_anim;
+pub mod gcast;
+pub mod locks_group;
+pub mod media_dl;
+pub mod media_edit;
+pub mod notes_filters;
+pub mod social_games;
+pub mod tools;
+pub mod utilities;
+
+use crate::command::ParsedCommand;
+use crate::manager::ClientManager;
+use grammers_client::message::{InputMessage, Message};
+use grammers_client::Client;
+use grammers_session::types::{PeerId, PeerKind, PeerRef};
+
+/// Shared execution context passed to every userbot plugin command handler.
+pub struct CommandContext<'a> {
+    pub mgr: &'a ClientManager,
+    pub client: &'a Client,
+    pub user_id: i64,
+    pub msg: &'a Message,
+    pub cmd: ParsedCommand,
+}
+
+impl<'a> CommandContext<'a> {
+    pub async fn reply_html(&self, html: impl AsRef<str>) {
+        let _ = self.msg.reply(InputMessage::new().html(html.as_ref())).await;
+    }
+
+    pub async fn edit_or_reply_html(&self, html: impl AsRef<str>) {
+        if self.msg.outgoing() {
+            if self.msg.edit(InputMessage::new().html(html.as_ref())).await.is_ok() {
+                return;
+            }
+        }
+        self.reply_html(html).await;
+    }
+
+    /// Enforce Smallpro tier gating using O(1) RAM cache (replaces v1's `@checkplan`).
+    pub async fn require_pro(&self) -> bool {
+        if self.mgr.config().is_admin(self.user_id) {
+            return true;
+        }
+        let plan = self.mgr.hot_cache().get_plan(self.user_id);
+        if plan.eq_ignore_ascii_case("small") {
+            self.reply_html(
+                "Buka potensi penuh userbot Anda dengan <b>Smallpro!</b> Tingkatkan sekarang untuk mengakses fitur luar biasa ini.",
+            )
+            .await;
+            return false;
+        }
+        true
+    }
+
+    /// Enforce per-user daily external API quota (`.ai`, `.dl`, `.vid`, `.song`, `.rmbg`, `.ocr`).
+    pub async fn require_api_quota(&self) -> bool {
+        let plan = self.mgr.hot_cache().get_plan(self.user_id);
+        let is_admin = self.mgr.config().is_admin(self.user_id);
+        match self.mgr.guard().consume_daily_quota(self.user_id, &plan, is_admin) {
+            crate::hot_cache::QuotaDecision::Allowed { .. } => true,
+            crate::hot_cache::QuotaDecision::Exceeded { limit } => {
+                self.reply_html(format!(
+                    "⏳ <b>Kuota Harian Tercapai ({limit}x/hari)</b>\n\
+                     Kuota akan reset otomatis pukul 00:00 WIB. Upgrade ke <b>Smallpro</b> untuk kuota lebih besar!"
+                ))
+                .await;
+                false
+            }
+        }
+    }
+
+    pub async fn current_peer_ref(&self) -> Option<PeerRef> {
+        self.msg.peer_ref().await.ok().flatten()
+    }
+
+    pub fn chat_id_signed(&self) -> i64 {
+        peer_id_to_bot_api_id(self.msg.peer_id())
+    }
+
+    /// Query the configured assistant bot (`USERNAME_BOT`) inline and send the first result to this chat.
+    /// Returns `true` if sent via inline bot, or `false` if inline mode is disabled/blocked so callers can fall back cleanly.
+    pub async fn send_inline_bot_query(&self, query: &str) -> bool {
+        let Some(dest) = self.current_peer_ref().await else {
+            return false;
+        };
+        send_inline_to_peer(self.mgr, self.client, self.user_id, dest, query).await
+    }
+
+    /// Client-level cancellation token so long-running commands stop immediately on hot-remove / expiry.
+    pub fn cancel_token(&self) -> tokio_util::sync::CancellationToken {
+        self.mgr
+            .client_cancel_token(self.user_id)
+            .unwrap_or_default()
+    }
+}
+
+/// Escape user/API-supplied strings before embedding inside Telegram HTML templates.
+/// Prevents `BAD_REQUEST: can't parse entities` silent failures when text contains `<`, `>`, `&`, `"`.
+pub fn escape_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Truncate a UTF-8 string safely on a char boundary so its byte length never exceeds `max_bytes`.
+pub fn truncate_utf8(input: &str, max_bytes: usize) -> String {
+    if input.len() <= max_bytes {
+        return input.to_string();
+    }
+    let mut end = 0;
+    for (idx, ch) in input.char_indices() {
+        if idx + ch.len_utf8() > max_bytes {
+            break;
+        }
+        end = idx + ch.len_utf8();
+    }
+    input[..end].to_string()
+}
+
+/// Parse `FLOOD_WAIT_<N>` seconds from Telegram MTProto error strings.
+pub fn parse_flood_wait_secs(err_msg: &str) -> Option<u64> {
+    let idx = err_msg.find("FLOOD_WAIT_")?;
+    let digits: String = err_msg[idx + 11..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse::<u64>().ok()
+}
+
+/// Safely edit a status message with potentially long text (>4096 Telegram limit),
+/// automatically splitting overflow into follow-up chunks so the status never gets stuck.
+pub async fn edit_or_chunk_plain(
+    status: &Message,
+    client: &Client,
+    chat: PeerRef,
+    header_html: Option<&str>,
+    body_plain: &str,
+) {
+    let prefix_len = header_html.map(|h| h.len() + 2).unwrap_or(0);
+    let first_budget = 3850usize.saturating_sub(prefix_len).max(1000);
+
+    let mut remaining = body_plain.trim();
+    if remaining.is_empty() {
+        let _ = status
+            .edit(InputMessage::new().html("⚠️ Tidak ada teks hasil."))
+            .await;
+        return;
+    }
+
+    let first_chunk = truncate_utf8(remaining, first_budget);
+    remaining = &remaining[first_chunk.len()..];
+
+    let first_res = if let Some(hdr) = header_html {
+        let escaped = escape_html(&first_chunk);
+        status
+            .edit(InputMessage::new().html(format!("{hdr}\n\n{escaped}")))
+            .await
+    } else {
+        status.edit(InputMessage::new().text(&first_chunk)).await
+    };
+    if first_res.is_err() {
+        let _ = status.edit(InputMessage::new().text(&first_chunk)).await;
+    }
+
+    let mut extra_sent = 0usize;
+    while !remaining.is_empty() && extra_sent < 3 {
+        let chunk = truncate_utf8(remaining, 3900);
+        remaining = &remaining[chunk.len()..];
+        let _ = client
+            .send_message(chat, InputMessage::new().text(&chunk))
+            .await;
+        extra_sent += 1;
+    }
+}
+
+/// Reusable inline bot sender with per-client `PeerRef` cache (prevents ResolveUsername FloodWait)
+/// and UTF-8 safe 240-byte query truncation (Telegram hard limit is 256).
+pub async fn send_inline_to_peer(
+    mgr: &ClientManager,
+    client: &Client,
+    owner_uid: i64,
+    dest: PeerRef,
+    query: &str,
+) -> bool {
+    let clean = mgr.config().username_bot.trim().trim_start_matches('@');
+    if clean.is_empty() {
+        return false;
+    }
+    let safe_query = truncate_utf8(query, 240);
+
+    let bot_ref = if let Some(cached) = mgr.get_cached_inline_bot(owner_uid) {
+        cached
+    } else {
+        let Ok(Some(bot_peer)) = client.resolve_username(clean).await else {
+            return false;
+        };
+        let Ok(Some(resolved)) = bot_peer.to_ref().await else {
+            return false;
+        };
+        mgr.set_cached_inline_bot(owner_uid, resolved);
+        resolved
+    };
+
+    let mut iter = client.inline_query(bot_ref, &safe_query).peer(dest);
+    match iter.next().await {
+        Ok(Some(result)) => result.send(dest).await.is_ok(),
+        Ok(None) => false,
+        Err(_) => {
+            // Invalidate cached bot PeerRef once in case access_hash rotated
+            mgr.clear_cached_inline_bot(owner_uid);
+            false
+        }
+    }
+}
+
+/// Convert `grammers` `PeerId` to Bot-API / Pyrogram-style signed chat ID (`-100...` for channels).
+pub fn peer_id_to_bot_api_id(pid: PeerId) -> i64 {
+    match pid.kind() {
+        PeerKind::User => pid.bare_id_unchecked(),
+        PeerKind::Chat => -pid.bare_id_unchecked(),
+        PeerKind::Channel => -1_000_000_000_000 - pid.bare_id_unchecked(),
+    }
+}
+
+/// Main command dispatcher routing all Wave-1 & Wave-2 plugins.
+pub async fn dispatch_command(ctx: CommandContext<'_>) {
+    let name = ctx.cmd.name.clone();
+    let _ = ctx.mgr.db().increment_top_cmd(&name).await;
+
+    match name.as_str() {
+        // ==================== COPY & MEDIA STREAMING ====================
+        "copy" => copy_vc::cmd_copy(&ctx, false, false).await,
+        "copyme" => copy_vc::cmd_copy(&ctx, true, false).await,
+        "mcopy" => copy_vc::cmd_copy(&ctx, false, true).await,
+        "scopy" => copy_vc::cmd_scopy(&ctx).await,
+        "send" => copy_vc::cmd_send(&ctx, false).await,
+        "sendme" => copy_vc::cmd_send(&ctx, true).await,
+        "cancelcopy" => copy_vc::cmd_cancelcopy(&ctx).await,
+
+        // ==================== VOICE CHAT (HYBRID NTGCALLS) ====================
+        "startvc" => copy_vc::cmd_startvc(&ctx).await,
+        "stopvc" => copy_vc::cmd_stopvc(&ctx).await,
+        "vctitle" | "judulos" => copy_vc::cmd_vctitle(&ctx).await,
+        "joinvc" | "naik" => copy_vc::cmd_joinvc(&ctx, "cilikvc.mp3").await,
+        "gbut" => copy_vc::cmd_joinvc(&ctx, "cilikvc.mp3").await,
+        "runyek" => copy_vc::cmd_joinvc(&ctx, "yanto.mp3").await,
+        "leavevc" | "turun" | "end" => copy_vc::cmd_leavevc(&ctx).await,
+
+        // ==================== GCAST & BLACKLIST ====================
+        "gcast" | "gikes" => gcast::cmd_gcast(&ctx).await,
+        "cancelgcast" => gcast::cmd_cancelgcast(&ctx).await,
+        "addbl" => gcast::cmd_addbl(&ctx).await,
+        "delbl" => gcast::cmd_delbl(&ctx).await,
+        "listbl" => gcast::cmd_listbl(&ctx).await,
+
+        // ==================== ADMIN & MODERATION ====================
+        "del" => admin::cmd_del(&ctx).await,
+        "purge" => admin::cmd_purge(&ctx).await,
+        "pin" => admin::cmd_pin(&ctx).await,
+        "unpin" => admin::cmd_unpin(&ctx).await,
+        "kick" => admin::cmd_kick(&ctx).await,
+        "ban" => admin::cmd_ban(&ctx).await,
+        "unban" => admin::cmd_unban(&ctx).await,
+        "mute" => admin::cmd_mute(&ctx).await,
+        "unmute" => admin::cmd_unmute(&ctx).await,
+        "zombies" => admin::cmd_zombies(&ctx).await,
+        "join" => admin::cmd_join(&ctx).await,
+        "leave" | "kickme" => admin::cmd_leave(&ctx).await,
+
+        // ==================== AFK & PM PERMIT ====================
+        "afk" => afk_pm::cmd_afk(&ctx).await,
+        "unafk" => afk_pm::cmd_unafk(&ctx).await,
+        "pmpermit" => afk_pm::cmd_pmpermit(&ctx).await,
+        "ok" | "approve" => afk_pm::cmd_approve(&ctx, true).await,
+        "no" | "disapprove" => afk_pm::cmd_approve(&ctx, false).await,
+
+        // ==================== NOTES, FILTERS & SUDO ====================
+        "save" => notes_filters::cmd_save_note(&ctx).await,
+        "get" => notes_filters::cmd_get_note(&ctx).await,
+        "notes" => notes_filters::cmd_list_notes(&ctx).await,
+        "clear" => notes_filters::cmd_delete_note(&ctx).await,
+        "filter" => notes_filters::cmd_save_filter(&ctx).await,
+        "filters" => notes_filters::cmd_list_filters(&ctx).await,
+        "stop" => notes_filters::cmd_delete_filter(&ctx).await,
+        "addsudo" => notes_filters::cmd_sudo(&ctx, true).await,
+        "delsudo" => notes_filters::cmd_sudo(&ctx, false).await,
+        "listsudo" => notes_filters::cmd_list_sudo(&ctx).await,
+
+        // ==================== CORE TOOLS & UTILITIES ====================
+        "ping" => tools::cmd_ping(&ctx).await,
+        "help" => tools::cmd_help(&ctx).await,
+        "prefix" => tools::cmd_prefix(&ctx).await,
+        "id" => tools::cmd_id(&ctx).await,
+        "whois" | "info" => tools::cmd_whois(&ctx).await,
+        "tagall" => tools::cmd_tagall(&ctx).await,
+        "canceltag" | "batal" => tools::cmd_canceltag(&ctx).await,
+        "spam" => tools::cmd_spam(&ctx, false).await,
+        "dspam" => tools::cmd_spam(&ctx, true).await,
+        "tr" | "translate" => tools::cmd_translate(&ctx).await,
+        "saran" => tools::cmd_saran(&ctx).await,
+
+        // ==================== WAVE-3: AUTOREACT, LOCKS, GROUP INFO ====================
+        "autoreact" => autoreact::cmd_autoreact(&ctx).await,
+        "delreact" => autoreact::cmd_delreact(&ctx).await,
+        "listreact" => autoreact::cmd_listreact(&ctx).await,
+        "lock" => locks_group::cmd_lock(&ctx, true).await,
+        "unlock" => locks_group::cmd_lock(&ctx, false).await,
+        "locks" => locks_group::cmd_locks(&ctx).await,
+        "staff" | "admins" => locks_group::cmd_staff(&ctx).await,
+        "invite" => locks_group::cmd_invite(&ctx).await,
+        "stats" => locks_group::cmd_stats(&ctx).await,
+
+        // ==================== WAVE-3: UTILITIES, CRYPTO, AI, QR, REMINDERS ====================
+        "hitung" | "calc" | "calculator" | "kalkulator" => utilities::cmd_kalkulator(&ctx).await,
+        "font" => utilities::cmd_font(&ctx).await,
+        "qrgen" => utilities::cmd_qrgen(&ctx).await,
+        "remind" | "reminder" => utilities::cmd_remind(&ctx, false, false).await,
+        "remindme" | "reminderme" => utilities::cmd_remind(&ctx, true, false).await,
+        "sremind" | "sreminder" => utilities::cmd_remind(&ctx, false, true).await,
+        "sremindme" | "sreminderme" => utilities::cmd_remind(&ctx, true, true).await,
+        "price" => utilities::cmd_crypto_price(&ctx).await,
+        "conv" | "convert" => utilities::cmd_crypto_conv(&ctx).await,
+        "adzan" => utilities::cmd_adzan(&ctx).await,
+        "tgm" => utilities::cmd_telegraph(&ctx).await,
+        "ai" | "ask" | "openai" => utilities::cmd_ai(&ctx).await,
+        "limit" => utilities::cmd_limit(&ctx).await,
+        "sg" => utilities::cmd_sangmata(&ctx).await,
+
+        // ==================== WAVE-3: FUN & ANIMATIONS ====================
+        "p" => fun_anim::cmd_quick_edit(&ctx, "Assalamualaikum").await,
+        "l" => fun_anim::cmd_quick_edit(&ctx, "Waalaikumsalam").await,
+        "hai" | "hay" | "lipkol" | "love" | "lope" | "sayang" | "cinta" | "dino" | "heli"
+        | "babi" | "santet" => fun_anim::cmd_builtin_anim(&ctx, name.as_str()).await,
+        "addanim" => fun_anim::cmd_addanim(&ctx).await,
+        "delanim" => fun_anim::cmd_delanim(&ctx).await,
+        "listanim" => fun_anim::cmd_listanim(&ctx).await,
+
+        // ==================== FULL PARITY: DOWNLOADER, MEDIA, STICKER, AUDIO ====================
+        "dl" => media_dl::cmd_dl(&ctx).await,
+        "pic" => media_dl::cmd_pic(&ctx).await,
+        "vid" | "video" => media_dl::cmd_youtube(&ctx, false).await,
+        "song" | "lagu" => media_dl::cmd_youtube(&ctx, true).await,
+        "togif" => media_edit::cmd_togif(&ctx).await,
+        "tomp3" | "toaudio" => media_edit::cmd_tomp3(&ctx).await,
+        "toogg" | "tovoice" => media_edit::cmd_toogg(&ctx).await,
+        "tosticker" => media_edit::cmd_tosticker(&ctx).await,
+        "toimg" | "toimage" | "mtoi" => media_edit::cmd_toimg(&ctx).await,
+        "kang" => media_edit::cmd_kang(&ctx).await,
+        "tiny" => media_edit::cmd_tiny(&ctx).await,
+        "mmf" => media_edit::cmd_mmf(&ctx).await,
+        "stt" => media_edit::cmd_stt(&ctx).await,
+        "packinfo" => media_edit::cmd_packinfo(&ctx).await,
+        "q" => media_edit::cmd_quotly(&ctx).await,
+        "carbon" => media_edit::cmd_carbon(&ctx).await,
+        "rmbg" => media_edit::cmd_rmbg(&ctx).await,
+        "ocr" => media_edit::cmd_ocr(&ctx).await,
+        "qrread" => media_edit::cmd_qrread(&ctx).await,
+        "write" | "nulis" | "tulis" => media_edit::cmd_write(&ctx).await,
+        "bon" | "nota" => media_edit::cmd_bon(&ctx).await,
+        "tolink" => media_edit::cmd_tolink(&ctx).await,
+        "totext" => media_edit::cmd_totext(&ctx).await,
+
+        // ==================== FULL PARITY: LOGGER, AUTOPOST, SECRET, FUN, GAMES, CILIKAI ====================
+        "logs" => social_games::cmd_logs(&ctx).await,
+        "logdel" => social_games::cmd_logdel(&ctx).await,
+        "setlogs" => social_games::cmd_setlogs(&ctx).await,
+        "setting" => social_games::cmd_setting(&ctx).await,
+        "mdhelp" => notes_filters::cmd_mdhelp(&ctx).await,
+        "pdftoimg" => social_games::cmd_pdf_inline_shortcut(&ctx, "pdftoimg").await,
+        "imgtopdf" => social_games::cmd_pdf_inline_shortcut(&ctx, "imgtopdf").await,
+        "addpost" => social_games::cmd_addpost(&ctx).await,
+        "delpost" => social_games::cmd_delpost(&ctx).await,
+        "listpost" | "getpost" => social_games::cmd_listpost(&ctx).await,
+        "post" => social_games::cmd_post(&ctx).await,
+        "msg" => social_games::cmd_secret_msg(&ctx).await,
+        "asupan" => {
+            social_games::cmd_channel_random_media(
+                &ctx,
+                "asupancilihehskbot",
+                "<i>Asupan yang baik adalah makan 3x sehari dan minum air putih 8 gelas sehari...</i>",
+            )
+            .await
+        }
+        "ayang" => {
+            social_games::cmd_channel_random_media(
+                &ctx,
+                "CeweLogoPack",
+                "Ayang tidak ditemukan, karena kamu jomblo!",
+            )
+            .await
+        }
+        "ayang2" => {
+            social_games::cmd_channel_random_media(
+                &ctx,
+                "fotocoworandom",
+                "Ayang tidak ditemukan, karena kamu jomblo!",
+            )
+            .await
+        }
+        "suit" => social_games::cmd_suit(&ctx).await,
+        "uno" => social_games::cmd_uno(&ctx).await,
+        "cilikai" => social_games::cmd_cilikai(&ctx).await,
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escapes_html_special_characters_safely() {
+        assert_eq!(
+            escape_html("Tom & Jerry <HD> \"2026\""),
+            "Tom &amp; Jerry &lt;HD&gt; &quot;2026&quot;"
+        );
+    }
+
+    #[test]
+    fn truncates_utf8_on_valid_char_boundaries() {
+        let emoji = "🔥".repeat(10); // 40 bytes
+        let cut = truncate_utf8(&emoji, 10);
+        assert!(cut.len() <= 10);
+        assert_eq!(cut, "🔥🔥");
+    }
+
+    #[test]
+    fn parses_telegram_flood_wait_seconds() {
+        assert_eq!(parse_flood_wait_secs("RPC error 420: FLOOD_WAIT_42 (value: 42)"), Some(42));
+        assert_eq!(parse_flood_wait_secs("CONNECTION_RESET"), None);
+    }
+}

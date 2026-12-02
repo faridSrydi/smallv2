@@ -1,0 +1,1362 @@
+use crate::{BotManager, UnoLobby};
+use chrono::Utc;
+use chrono_tz::Asia::Jakarta;
+use cilik_plugins::manager::is_subscription_expired;
+use cilik_plugins::plugins::escape_html;
+use rand::Rng;
+use serde_json::{json, Value};
+use std::time::{Duration, Instant};
+use tokio_util::sync::CancellationToken;
+use tracing::{info, warn};
+
+const MAX_PDF_PHOTOS: usize = 30;
+const MAX_PDF_TOTAL_BYTES: usize = 40 * 1024 * 1024; // 40 MiB
+const MAX_BOT_DOWNLOAD_BYTES: usize = 20 * 1024 * 1024; // 20 MiB
+
+/// Target for `editMessageText`: supports BOTH regular bot messages AND inline bot messages (`via @bot`)!
+#[derive(Debug, Clone)]
+pub enum EditTarget {
+    Chat { chat_id: i64, message_id: i64 },
+    Inline(String),
+}
+
+impl EditTarget {
+    pub fn key(&self) -> String {
+        match self {
+            EditTarget::Chat { chat_id, message_id } => format!("c:{chat_id}:{message_id}"),
+            EditTarget::Inline(id) => format!("i:{id}"),
+        }
+    }
+}
+
+impl BotManager {
+    /// Start Telegram Bot API long-polling (`getUpdates`) handling ALL v1 Bot Manager commands & callbacks:
+    /// `/start`, `/buatbot`, `/control`, `/small`, `/smallpro`, `/upgradepro`, `/onsmall`, `/ceksmall`,
+    /// `/set`, `/saran`, `/stats`, `/setup`, `/delubot`, `/broadcast`, `/getid`,
+    /// plus interactive callbacks for `restart_client`, secret messages (`read`), `suit`, and `uno`.
+    pub fn spawn_polling_loop(&self, cancel: CancellationToken) {
+        let bot = self.clone();
+        tokio::spawn(async move {
+            let mut offset: i64 = 0;
+            info!("Started Telegram Bot API long-polling loop");
+
+            loop {
+                if cancel.is_cancelled() {
+                    break;
+                }
+
+                let poll_fut = bot
+                    .http
+                    .get(bot.api_url("getUpdates"))
+                    .query(&[
+                        ("offset", offset.to_string()),
+                        ("timeout", "25".to_string()),
+                        ("allowed_updates", r#"["message","callback_query","inline_query"]"#.to_string()),
+                    ])
+                    .timeout(Duration::from_secs(35))
+                    .send();
+
+                let resp = tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    r = poll_fut => r,
+                };
+
+                let Ok(resp) = resp else {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    continue;
+                };
+                let Ok(body) = resp.json::<Value>().await else {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    continue;
+                };
+
+                if body.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+                    warn!(body = %body, "Bot getUpdates returned non-ok response");
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    continue;
+                }
+
+                if let Some(updates) = body.get("result").and_then(|v| v.as_array()) {
+                    for upd in updates {
+                        if let Some(uid) = upd.get("update_id").and_then(|v| v.as_i64()) {
+                            offset = uid + 1;
+                        }
+                        let bot_clone = bot.clone();
+                        let upd_clone = upd.clone();
+                        tokio::spawn(async move {
+                            bot_clone.handle_bot_update(upd_clone).await;
+                        });
+                    }
+                }
+            }
+            info!("Stopped Telegram Bot API long-polling loop");
+        });
+    }
+
+    async fn handle_bot_update(&self, upd: Value) {
+        if let Some(iq) = upd.get("inline_query") {
+            self.handle_inline_query(iq).await;
+            return;
+        }
+        if let Some(cb) = upd.get("callback_query") {
+            self.handle_callback_query(cb).await;
+            return;
+        }
+        let Some(msg) = upd.get("message") else {
+            return;
+        };
+        let chat_id = msg.pointer("/chat/id").and_then(|v| v.as_i64()).unwrap_or(0);
+        let chat_type = msg
+            .pointer("/chat/type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("private");
+        let user_id = msg.pointer("/from/id").and_then(|v| v.as_i64()).unwrap_or(0);
+        let first_name = msg
+            .pointer("/from/first_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("User");
+        let username = msg.pointer("/from/username").and_then(|v| v.as_str());
+
+        // Collect photos if user is currently in `/imgtopdf` session (capped at 30 photos / 40 MiB)
+        if chat_type == "private" && self.pdf_collectors.contains_key(&user_id) {
+            if let Some(photos) = msg.get("photo").and_then(|v| v.as_array()) {
+                if let Some(best_fid) = photos
+                    .last()
+                    .and_then(|p| p.get("file_id"))
+                    .and_then(|v| v.as_str())
+                {
+                    if let Ok(bytes) = self.download_bot_file(best_fid).await {
+                        let add_res = {
+                            let mut entry = self
+                                .pdf_collectors
+                                .entry(user_id)
+                                .or_insert_with(|| (Vec::new(), 0, Instant::now()));
+                            if entry.0.len() >= MAX_PDF_PHOTOS
+                                || entry.1.saturating_add(bytes.len()) > MAX_PDF_TOTAL_BYTES
+                            {
+                                Err(entry.0.len())
+                            } else {
+                                entry.1 += bytes.len();
+                                entry.0.push(bytes);
+                                entry.2 = Instant::now();
+                                Ok(entry.0.len())
+                            }
+                        };
+                        match add_res {
+                            Ok(count) => {
+                                let _ = self
+                                    .send_html(
+                                        chat_id,
+                                        &format!("🖼️ Foto ke-<b>{count}/{MAX_PDF_PHOTOS}</b> diterima. Kirim foto lagi atau ketik <code>/done</code> untuk membuat PDF."),
+                                    )
+                                    .await;
+                            }
+                            Err(count) => {
+                                let _ = self
+                                    .send_html(
+                                        chat_id,
+                                        &format!("⚠️ Batas sesi tercapai (<b>{count}</b> foto / maks 40 MB). Ketik <code>/done</code> untuk menggabungkan sekarang."),
+                                    )
+                                    .await;
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+
+        let Some(text) = msg.get("text").and_then(|v| v.as_str()) else {
+            return;
+        };
+        if !text.starts_with('/') {
+            return;
+        }
+
+        let parts: Vec<&str> = text.split_whitespace().collect();
+        let raw_cmd = parts[0].trim_start_matches('/');
+        let cmd = raw_cmd.split('@').next().unwrap_or("").to_ascii_lowercase();
+
+        match cmd.as_str() {
+            "start" if chat_type == "private" => {
+                // Deep-link handlers: `/start control` or `/start secret_<sender>_<recipient>`
+                if let Some(param) = parts.get(1) {
+                    if *param == "control" {
+                        self.send_control_panel(chat_id, user_id).await;
+                        return;
+                    }
+                    if *param == "imgtopdf" {
+                        self.pdf_collectors
+                            .insert(user_id, (Vec::new(), 0, Instant::now()));
+                        let _ = self
+                            .send_html(
+                                chat_id,
+                                "📄 <b>Mode Gabung Foto → PDF Aktif!</b>\nKirim satu per satu foto yang ingin digabungkan (maks 30 foto), lalu ketik <code>/done</code>.",
+                            )
+                            .await;
+                        return;
+                    }
+                    if *param == "pdftoimg" {
+                        let _ = self
+                            .send_html(
+                                chat_id,
+                                "🖼️ <b>Konversi PDF → Gambar</b>\nKirim file PDF di sini lalu balas file tersebut dengan perintah <code>/toimage</code>.",
+                            )
+                            .await;
+                        return;
+                    }
+                    if let Some(rest) = param.strip_prefix("secret_") {
+                        let segs: Vec<&str> = rest.split('_').collect();
+                        if segs.len() == 2 {
+                            if let (Ok(sender), Ok(recipient)) =
+                                (segs[0].parse::<i64>(), segs[1].parse::<i64>())
+                            {
+                                if user_id == recipient || user_id == sender {
+                                    let secret = self
+                                        .db
+                                        .get_secret_message(sender, &recipient.to_string())
+                                        .await
+                                        .ok()
+                                        .flatten()
+                                        .unwrap_or_else(|| "Pesan tidak ditemukan.".into());
+                                    let safe_secret = escape_html(&secret);
+                                    let _ = self
+                                        .send_html(chat_id, &format!("🔏 <b>Pesan Rahasia:</b>\n\n{safe_secret}"))
+                                        .await;
+                                } else {
+                                    let _ = self
+                                        .send_html(chat_id, "⛔ Pesan rahasia ini bukan untuk Anda.")
+                                        .await;
+                                }
+                                return;
+                            }
+                        }
+                    }
+                }
+
+                let web_url = self.active_webapp_url().await;
+                let markup = json!({
+                    "inline_keyboard": [
+                        [{"text": "🚀 Buat Userbot (QR / OTP)", "web_app": {"url": format!("{web_url}/webapp")}}],
+                        [{"text": "🌟 Beli Userbot", "callback_data": "start_payment"}],
+                        [
+                            {"text": "🤖 About", "callback_data": "about_start"},
+                            {"text": "👤 Profile", "callback_data": "saya_start"}
+                        ],
+                        [
+                            {"text": "🔔 Channel", "url": "https://t.me/ciliksmallbot"},
+                            {"text": "📮 Support", "url": "https://t.me/csbsupport"}
+                        ],
+                        [{"text": "❓ Tutorial", "callback_data": "tutorial"}]
+                    ]
+                });
+                let safe_name = escape_html(first_name);
+                let html = format!(
+                    "👋🏻 Halo <b>{safe_name}</b>!\n\n\
+                     Selamat datang di <b>Cilik SmallUbot v2 (Rust Engine)</b>.\n\
+                     Tekan tombol <b>Buat Userbot</b> di bawah untuk login cepat via <b>QR Code</b> atau <b>Nomor HP / Email OTP</b>."
+                );
+                let _ = self.send_html_with_markup(chat_id, &html, Some(markup)).await;
+            }
+
+            "control" => {
+                if chat_type == "private" {
+                    self.send_control_panel(chat_id, user_id).await;
+                } else {
+                    let bot_uname = &self.config.username_bot;
+                    let markup = json!({
+                        "inline_keyboard": [[{"text": "⚙️ Buka Panel Control", "url": format!("https://t.me/{bot_uname}?start=control")}]]
+                    });
+                    let _ = self
+                        .send_html_with_markup(chat_id, "⚙️ <b>CONTROL PANEL</b>", Some(markup))
+                        .await;
+                }
+            }
+
+            "buatbot" if chat_type == "private" => {
+                if !self.config.is_admin(user_id) {
+                    let prem = self.db.get_prem().await.unwrap_or_default();
+                    let exp = self.db.get_date_end(user_id).await.ok().flatten();
+                    let expired = is_subscription_expired(exp, Utc::now());
+                    if !prem.contains(&user_id) || expired {
+                        if expired {
+                            let _ = self.db.remove_prem(user_id).await;
+                        }
+                        let markup = json!({
+                            "inline_keyboard": [
+                                [{"text": "🌟 Order Bot", "callback_data": "start_payment"}]
+                            ]
+                        });
+                        let _ = self
+                            .send_html_with_markup(
+                                chat_id,
+                                "👋🏻 Halo kak, silakan order atau perpanjang paket terlebih dahulu untuk membuat <b>Cilik SmallUbot</b>.",
+                                Some(markup),
+                            )
+                            .await;
+                        return;
+                    }
+                }
+
+                let web_url = self.active_webapp_url().await;
+                let markup = json!({
+                    "inline_keyboard": [
+                        [{"text": "🚀 Buat via Web App (QR / OTP)", "web_app": {"url": format!("{web_url}/webapp")}}],
+                        [{"text": "📙 Tutorial", "url": "https://t.me/ciliksmallbot/66"}]
+                    ]
+                });
+                let _ = self
+                    .send_html_with_markup(
+                        chat_id,
+                        "Silakan tekan tombol <b>Buat via Web App</b> di bawah ini.\n\n\
+                         💡 <i>Disarankan memakai tab <b>QR Code</b> agar 100% bebas masalah OTP tidak masuk atau email terblokir!</i>",
+                        Some(markup),
+                    )
+                    .await;
+            }
+
+            "small" | "smallpro" => {
+                if parts.len() < 3 {
+                    let _ = self
+                        .send_html(
+                            chat_id,
+                            &format!("Usage: <code>/{cmd} &lt;user_id&gt; &lt;1-12 bulan&gt;</code>"),
+                        )
+                        .await;
+                    return;
+                }
+                let Ok(target_uid) = parts[1].parse::<i64>() else {
+                    let _ = self
+                        .send_html(chat_id, "❌ Berikan <code>user_id</code> berupa angka.")
+                        .await;
+                    return;
+                };
+                let Ok(months) = parts[2].parse::<i64>() else {
+                    let _ = self
+                        .send_html(chat_id, "❌ Durasi paket harus angka 1–12 bulan.")
+                        .await;
+                    return;
+                };
+
+                match self
+                    .handle_seller_activate(chat_id, user_id, target_uid, &cmd, months)
+                    .await
+                {
+                    Ok(reply) => {
+                        let _ = self.send_html(chat_id, &reply).await;
+                        if self.config.logs_database_ubot != 0 {
+                            let log_msg = format!(
+                                "<b>{}</b>\nSeller: <code>{user_id}</code> ({first_name})\nTarget: <code>{target_uid}</code>\nDurasi: <code>{months} bulan</code>",
+                                cmd.to_uppercase()
+                            );
+                            let _ = self.send_html(self.config.logs_database_ubot, &log_msg).await;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = self.send_html(chat_id, &format!("❌ {e}")).await;
+                    }
+                }
+            }
+
+            "upgradepro" => {
+                if !self.config.is_seller_group(chat_id) && !self.config.is_admin(user_id) {
+                    return;
+                }
+                let Some(target_uid) = parts.get(1).and_then(|s| s.parse::<i64>().ok()) else {
+                    let _ = self.send_html(chat_id, "Usage: <code>/upgradepro &lt;user_id&gt;</code>").await;
+                    return;
+                };
+                let cur_plan = self.db.get_plan(target_uid).await.unwrap_or_default();
+                if cur_plan.eq_ignore_ascii_case("smallpro") {
+                    let _ = self
+                        .send_html(chat_id, &format!("ℹ️ User <code>{target_uid}</code> sudah menggunakan plan <b>Smallpro</b>."))
+                        .await;
+                    return;
+                }
+                if self.db.set_plan(target_uid, "smallpro").await.is_ok() {
+                    self.clients
+                        .hot_cache()
+                        .set_plan(target_uid, "smallpro".to_string());
+                    let _ = self
+                        .send_html(chat_id, &format!("✅ <b>Done Upgrade!</b>\nUser ID: <code>{target_uid}</code> → <b>Smallpro</b>"))
+                        .await;
+                }
+            }
+
+            "onsmall" => {
+                if !self.config.is_seller_group(chat_id) && !self.config.is_admin(user_id) {
+                    return;
+                }
+                let Some(target_uid) = parts.get(1).and_then(|s| s.parse::<i64>().ok()) else {
+                    let _ = self.send_html(chat_id, "Usage: <code>/onsmall &lt;user_id&gt;</code>").await;
+                    return;
+                };
+                let exp = self.db.get_date_end(target_uid).await.ok().flatten();
+                if is_subscription_expired(exp, Utc::now()) {
+                    let _ = self
+                        .send_html(chat_id, &format!("❌ User <code>{target_uid}</code> tidak terdaftar atau masa aktifnya sudah expired."))
+                        .await;
+                    return;
+                }
+                let _ = self.db.add_prem(target_uid).await;
+                let _ = self
+                    .send_html(chat_id, &format!("✅ <b>Done Onsmall!</b>\nAkses /buatbot dibuka kembali untuk <code>{target_uid}</code>."))
+                    .await;
+            }
+
+            "ceksmall" | "cek" | "info" | "ingfo" => {
+                if !self.config.is_seller_group(chat_id) && !self.config.is_admin(user_id) {
+                    return;
+                }
+                let Some(target_uid) = parts.get(1).and_then(|s| s.parse::<i64>().ok()) else {
+                    let _ = self.send_html(chat_id, "Usage: <code>/ceksmall &lt;user_id&gt;</code>").await;
+                    return;
+                };
+                let status = if self.clients.is_online(target_uid) {
+                    "Running ✅"
+                } else {
+                    "Stopped ❌"
+                };
+                let plan = self.db.get_plan(target_uid).await.unwrap_or_else(|_| "small".into());
+                let prefs = self
+                    .db
+                    .get_prefixes(target_uid)
+                    .await
+                    .unwrap_or_else(|_| vec![".".into()])
+                    .join(" ");
+                let exp = self
+                    .db
+                    .get_date_end(target_uid)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|d| d.with_timezone(&Jakarta).format("%d-%B-%Y %H:%M WIB").to_string())
+                    .unwrap_or_else(|| "Null".into());
+
+                let info_html = format!(
+                    "<b>📋 Information User</b>\n\n\
+                     • <b>Status:</b> <code>{status}</code>\n\
+                     • <b>Plan:</b> <b><i>{plan}</i></b>\n\
+                     • <b>ID:</b> <code>{target_uid}</code>\n\
+                     • <b>Prefix:</b> <code>{prefs}</code>\n\
+                     • <b>Expired:</b> <code>{exp}</code>"
+                );
+                let _ = self.send_html(chat_id, &info_html).await;
+            }
+
+            "set" => {
+                if parts.len() < 2 {
+                    let _ = self
+                        .send_html(
+                            chat_id,
+                            "Usage: <code>/set &lt;user_id&gt; &lt;hari|now&gt;</code>",
+                        )
+                        .await;
+                    return;
+                }
+                let Ok(target_uid) = parts[1].parse::<i64>() else {
+                    let _ = self.send_html(chat_id, "❌ user_id harus angka.").await;
+                    return;
+                };
+                let days_or_now = parts.get(2).copied().unwrap_or("now");
+                match self
+                    .handle_admin_set_expiry(user_id, target_uid, days_or_now)
+                    .await
+                {
+                    Ok(reply) => {
+                        let _ = self.send_html(chat_id, &reply).await;
+                    }
+                    Err(e) => {
+                        let _ = self.send_html(chat_id, &format!("⛔ {e}")).await;
+                    }
+                }
+            }
+
+            "setup" => {
+                if user_id != self.config.owner_id {
+                    return;
+                }
+                let _ = self
+                    .send_html(chat_id, "⏳ Memulai staggered reload seluruh client dari MongoDB...")
+                    .await;
+                let clients = self.clients.clone();
+                let bot_c = self.clone();
+                tokio::spawn(async move {
+                    match clients.boot_all_staggered().await {
+                        Ok(_) => {
+                            let _ = bot_c
+                                .send_html(
+                                    chat_id,
+                                    &format!("✅ Setup selesai! Online: <code>{}</code> client.", clients.active_count()),
+                                )
+                                .await;
+                        }
+                        Err(e) => {
+                            let _ = bot_c.send_html(chat_id, &format!("❌ Setup error: <code>{e}</code>")).await;
+                        }
+                    }
+                });
+            }
+
+            "delubot" => {
+                if !self.config.is_admin(user_id) {
+                    return;
+                }
+                let Some(target_uid) = parts.get(1).and_then(|s| s.parse::<i64>().ok()) else {
+                    let _ = self.send_html(chat_id, "Usage: <code>/delubot &lt;user_id&gt;</code>").await;
+                    return;
+                };
+                self.clients.hot_remove_client(target_uid).await;
+                let _ = self.db.remove_ubot(target_uid).await;
+                let _ = self.db.remove_active_client(target_uid).await;
+                let _ = self.db.remove_date_end(target_uid).await;
+                let _ = self
+                    .send_html(chat_id, &format!("🗑️ Userbot <code>{target_uid}</code> berhasil dihentikan & dihapus."))
+                    .await;
+            }
+
+            "broadcast" => {
+                if !self.config.is_admin(user_id) {
+                    return;
+                }
+                let bc_text = text.splitn(2, char::is_whitespace).nth(1).unwrap_or("").trim().to_string();
+                if bc_text.is_empty() {
+                    let _ = self.send_html(chat_id, "Usage: <code>/broadcast pesan pengumuman</code>").await;
+                    return;
+                }
+                let _ = self.send_html(chat_id, "📢 Mengirim broadcast ke seluruh pengguna...").await;
+                let bot_c = self.clone();
+                tokio::spawn(async move {
+                    let sent = bot_c.broadcast_to_users(&bc_text).await;
+                    let _ = bot_c
+                        .send_html(chat_id, &format!("✅ Broadcast selesai terkirim ke <code>{sent}</code> user."))
+                        .await;
+                });
+            }
+
+            "getid" => {
+                let _ = self
+                    .send_html(
+                        chat_id,
+                        &format!("🆔 <b>Chat ID:</b> <code>{chat_id}</code>\n👤 <b>Your ID:</b> <code>{user_id}</code>"),
+                    )
+                    .await;
+            }
+
+            "help" => {
+                let (html, markup) = build_help_menu_page(0);
+                let _ = self.send_html_with_markup(chat_id, html, Some(markup)).await;
+            }
+
+            "imgtopdf" if chat_type == "private" => {
+                self.pdf_collectors
+                    .insert(user_id, (Vec::new(), 0, Instant::now()));
+                let _ = self
+                    .send_html(
+                        chat_id,
+                        "📄 <b>Mode Gabung Foto → PDF Aktif!</b>\nKirim satu per satu foto yang ingin digabungkan (maks 30 foto), lalu ketik <code>/done</code> jika selesai.",
+                    )
+                    .await;
+            }
+
+            "done" if chat_type == "private" => {
+                let Some((_, (photos, _, _))) = self.pdf_collectors.remove(&user_id) else {
+                    let _ = self
+                        .send_html(chat_id, "ℹ️ Tidak ada sesi <code>/imgtopdf</code> aktif.")
+                        .await;
+                    return;
+                };
+                if photos.is_empty() {
+                    let _ = self
+                        .send_html(chat_id, "❗ Belum ada foto yang dikirim. Sesi dibatalkan.")
+                        .await;
+                    return;
+                }
+                let _ = self
+                    .send_html(chat_id, &format!("🔄 Menggabungkan <b>{}</b> foto menjadi PDF...", photos.len()))
+                    .await;
+                let pdf_res = tokio::task::spawn_blocking(move || crate::pdf_tools::jpegs_to_pdf(&photos)).await;
+                match pdf_res {
+                    Ok(Ok(pdf_bytes)) => {
+                        if let Err(e) = self
+                            .send_document_bytes(chat_id, "cilik_converted.pdf", pdf_bytes, "📄 <b>PDF berhasil dibuat!</b>")
+                            .await
+                        {
+                            let _ = self
+                                .send_html(chat_id, &format!("❌ Gagal mengirim PDF: <code>{}</code>", escape_html(&e.to_string())))
+                                .await;
+                        }
+                    }
+                    Ok(Err(e)) => {
+                        let _ = self
+                            .send_html(chat_id, &format!("❌ Gagal membuat PDF: <code>{}</code>", escape_html(&e.to_string())))
+                            .await;
+                    }
+                    Err(e) => {
+                        let _ = self
+                            .send_html(chat_id, &format!("❌ Worker PDF gagal: <code>{}</code>", escape_html(&e.to_string())))
+                            .await;
+                    }
+                }
+            }
+
+            "toimage" => {
+                let doc = msg.pointer("/reply_to_message/document");
+                let mime = doc
+                    .and_then(|d| d.get("mime_type"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let fid = doc.and_then(|d| d.get("file_id")).and_then(|v| v.as_str());
+                if mime != "application/pdf" || fid.is_none() {
+                    let _ = self
+                        .send_html(chat_id, "⚠️ Balas ke file <b>PDF</b> lalu ketik <code>/toimage</code>.")
+                        .await;
+                    return;
+                }
+                let file_id = fid.unwrap().to_string();
+                let _ = self
+                    .send_html(chat_id, "📄 <code>Mengonversi halaman PDF ke gambar...</code>")
+                    .await;
+                let bot_c = self.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = bot_c.convert_pdf_to_images(chat_id, &file_id).await {
+                        let _ = bot_c
+                            .send_html(chat_id, &format!("❌ Gagal konversi PDF: <code>{e}</code>"))
+                            .await;
+                    }
+                });
+            }
+
+            "saran" => {
+                let saran_text = text.splitn(2, char::is_whitespace).nth(1).unwrap_or("").trim();
+                if saran_text.is_empty() {
+                    let _ = self
+                        .send_html(chat_id, "Usage: <code>/saran isi saran atau keluhan Anda</code>")
+                        .await;
+                    return;
+                }
+                match self
+                    .db
+                    .add_suggestion(saran_text, Some(user_id), first_name, username)
+                    .await
+                {
+                    Ok(ticket) => {
+                        let _ = self
+                            .send_html(
+                                chat_id,
+                                &format!("✅ Saran Anda diterima dengan nomor tiket <b>#{ticket}</b>. Admin akan segera membalas."),
+                            )
+                            .await;
+                    }
+                    Err(e) => {
+                        let _ = self.send_html(chat_id, &format!("❌ Gagal menyimpan saran: {e}")).await;
+                    }
+                }
+            }
+
+            "stats" => {
+                if !self.config.is_admin(user_id) {
+                    return;
+                }
+                let total_db = self.db.get_userbots().await.map(|v| v.len()).unwrap_or(0);
+                let online = self.clients.active_count();
+                let mongo_ok = if self.db.ping_mongo().await { "✅" } else { "❌" };
+                let redis_ok = if self.db.ping_redis().await { "✅" } else { "⚠️ fallback" };
+                let msg = format!(
+                    "📊 <b>Cilik SmallUbot v2 Stats</b>\n\n\
+                     • <b>Clients Online:</b> <code>{online}/{total_db}</code>\n\
+                     • <b>MongoDB:</b> {mongo_ok}\n\
+                     • <b>Redis:</b> {redis_ok}\n\
+                     • <b>Engine:</b> <code>Rust Single-Process + ntgcalls Sidecar</code>"
+                );
+                let _ = self.send_html(chat_id, &msg).await;
+            }
+
+            _ => {}
+        }
+    }
+
+    async fn send_control_panel(&self, chat_id: i64, user_id: i64) {
+        let online = self.clients.is_online(user_id);
+        let has_record = self.db.get_ubot(user_id).await.ok().flatten().is_some();
+        if !has_record {
+            let _ = self
+                .send_html(
+                    chat_id,
+                    "⚠️ <b>Anda belum memiliki sesi Userbot aktif.</b>\nSilakan gunakan /buatbot untuk mendeploy.",
+                )
+                .await;
+            return;
+        }
+        let status = if online { "🟢 Online" } else { "🔴 Offline" };
+        let markup = json!({
+            "inline_keyboard": [
+                [{"text": "🔄 Restart Ubot (Instan)", "callback_data": "restart_client"}]
+            ]
+        });
+        let _ = self
+            .send_html_with_markup(
+                chat_id,
+                &format!("⚙️ <b>CONTROL PANEL</b>\n\n• <b>User ID:</b> <code>{user_id}</code>\n• <b>Status:</b> {status}"),
+                Some(markup),
+            )
+            .await;
+    }
+
+    async fn handle_callback_query(&self, cb: &Value) {
+        let cb_id = cb.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let data = cb.get("data").and_then(|v| v.as_str()).unwrap_or("");
+        let actor_id = cb.pointer("/from/id").and_then(|v| v.as_i64()).unwrap_or(0);
+        let actor_name = cb
+            .pointer("/from/first_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Player");
+        let chat_id = cb
+            .pointer("/message/chat/id")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let msg_id = cb
+            .pointer("/message/message_id")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let inline_msg_id = cb
+            .get("inline_message_id")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let target = if let Some(imid) = inline_msg_id {
+            EditTarget::Inline(imid)
+        } else {
+            EditTarget::Chat {
+                chat_id,
+                message_id: msg_id,
+            }
+        };
+
+        // 1. Secret Message Popup (`read <sender_id> <recipient_id>`)
+        if let Some(rest) = data.strip_prefix("read ") {
+            let segs: Vec<&str> = rest.split_whitespace().collect();
+            if segs.len() == 2 {
+                if let (Ok(sender_id), Ok(recipient_id)) =
+                    (segs[0].parse::<i64>(), segs[1].parse::<i64>())
+                {
+                    if actor_id != recipient_id && actor_id != sender_id {
+                        self.answer_callback(cb_id, "❌ Pesan rahasia ini bukan untuk Anda!", true)
+                            .await;
+                        return;
+                    }
+                    let secret = self
+                        .db
+                        .get_secret_message(sender_id, &recipient_id.to_string())
+                        .await
+                        .ok()
+                        .flatten()
+                        .unwrap_or_else(|| "Pesan tidak ditemukan.".into());
+                    self.answer_callback(cb_id, &secret, true).await;
+                    return;
+                }
+            }
+        }
+
+        // 2. Suit PvP Callback (`suit:<p1>:<p2>:<move>`) — keyed by `target.key()` so inline games never collide!
+        if let Some(rest) = data.strip_prefix("suit:") {
+            let segs: Vec<&str> = rest.split(':').collect();
+            if segs.len() == 3 {
+                if let (Ok(p1), Ok(p2)) = (segs[0].parse::<i64>(), segs[1].parse::<i64>()) {
+                    let mv = segs[2];
+                    if actor_id != p1 && actor_id != p2 {
+                        self.answer_callback(cb_id, "⛔ Anda bukan pemain di ronde ini!", true)
+                            .await;
+                        return;
+                    }
+                    let key = format!("{}:{p1}:{p2}", target.key());
+                    let mut done_moves: Option<(String, String)> = None;
+                    {
+                        let mut entry = self
+                            .suit_games
+                            .entry(key.clone())
+                            .or_insert_with(|| (crate::SuitState::default(), Instant::now()));
+                        entry.1 = Instant::now();
+                        if actor_id == p1 {
+                            entry.0.p1_move = Some(mv.to_string());
+                        } else {
+                            entry.0.p2_move = Some(mv.to_string());
+                        }
+                        if let (Some(m1), Some(m2)) = (&entry.0.p1_move, &entry.0.p2_move) {
+                            done_moves = Some((m1.clone(), m2.clone()));
+                        }
+                    }
+
+                    self.answer_callback(cb_id, &format!("✅ Kamu memilih: {mv}"), false)
+                        .await;
+
+                    if let Some((m1, m2)) = done_moves {
+                        self.suit_games.remove(&key);
+                        let verdict = evaluate_suit_winner(&m1, &m2);
+                        let res_text = format!(
+                            "✊✌️✋ <b>Hasil Suit PvP</b>\n\n\
+                             • <a href=\"tg://user?id={p1}\">Pemain 1</a>: <b>{m1}</b>\n\
+                             • <a href=\"tg://user?id={p2}\">Pemain 2</a>: <b>{m2}</b>\n\n\
+                             🏆 <b>{verdict}</b>"
+                        );
+                        self.edit_target_html(&target, &res_text, None).await;
+                    }
+                    return;
+                }
+            }
+        }
+
+        // 3. UNO Lobby Callback (`uno:join|start|play:<chat_id>`) — ZERO `.await` while holding DashMap guard!
+        if let Some(rest) = data.strip_prefix("uno:") {
+            let segs: Vec<&str> = rest.split(':').collect();
+            if segs.len() == 2 {
+                let action = segs[0];
+                let lobby_chat = segs[1].parse::<i64>().unwrap_or(chat_id);
+
+                enum UnoOutcome {
+                    ToastOnly { text: String, alert: bool },
+                    ToastAndEdit { toast: String, html: String },
+                    None,
+                }
+
+                let outcome = {
+                    let mut entry = self
+                        .uno_lobbies
+                        .entry(lobby_chat)
+                        .or_insert_with(|| (UnoLobby::default(), Instant::now()));
+                    entry.1 = Instant::now();
+                    let lobby = &mut entry.0;
+
+                    match action {
+                        "join" => {
+                            let safe_actor = escape_html(actor_name);
+                            let toast = if !lobby.players.iter().any(|(id, _)| *id == actor_id) {
+                                lobby.players.push((actor_id, safe_actor));
+                                "✅ Berhasil bergabung ke UNO!".to_string()
+                            } else {
+                                "ℹ️ Kamu sudah bergabung.".to_string()
+                            };
+                            let plist = lobby
+                                .players
+                                .iter()
+                                .map(|(_, n)| format!("• {n}"))
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            let html = format!(
+                                "🃏 <b>UNO Game Lobby</b>\n\n<b>Pemain ({}):</b>\n{plist}",
+                                lobby.players.len()
+                            );
+                            UnoOutcome::ToastAndEdit { toast, html }
+                        }
+                        "start" => {
+                            if lobby.players.len() < 2 {
+                                UnoOutcome::ToastOnly {
+                                    text: "⚠️ Minimal 2 pemain untuk mulai UNO!".to_string(),
+                                    alert: true,
+                                }
+                            } else {
+                                lobby.started = true;
+                                lobby.turn_idx = 0;
+                                lobby.top_card = random_uno_card();
+                                let cur_player = lobby.players[0].1.clone();
+                                let card = lobby.top_card.clone();
+                                UnoOutcome::ToastAndEdit {
+                                    toast: "▶️ Game UNO dimulai!".to_string(),
+                                    html: format!(
+                                        "🃏 <b>UNO Dimulai!</b>\n\nKartu di meja: <b>{card}</b>\nGiliran: <b>{cur_player}</b>"
+                                    ),
+                                }
+                            }
+                        }
+                        "play" => {
+                            if !lobby.started || lobby.players.is_empty() {
+                                UnoOutcome::ToastOnly {
+                                    text: "⚠️ Game belum dimulai!".to_string(),
+                                    alert: true,
+                                }
+                            } else {
+                                let (cur_uid, cur_name) = lobby.players[lobby.turn_idx].clone();
+                                if actor_id != cur_uid {
+                                    UnoOutcome::ToastOnly {
+                                        text: format!("⏳ Sekarang giliran {cur_name}!"),
+                                        alert: true,
+                                    }
+                                } else {
+                                    let played = random_uno_card();
+                                    lobby.top_card = played.clone();
+                                    lobby.turn_idx = (lobby.turn_idx + 1) % lobby.players.len();
+                                    let next_name = lobby.players[lobby.turn_idx].1.clone();
+                                    UnoOutcome::ToastAndEdit {
+                                        toast: format!("🃏 Kamu memainkan {played}"),
+                                        html: format!(
+                                            "🃏 <b>UNO Berlangsung</b>\n\n<b>{cur_name}</b> menurunkan: <b>{played}</b>\nGiliran berikutnya: <b>{next_name}</b>"
+                                        ),
+                                    }
+                                }
+                            }
+                        }
+                        _ => UnoOutcome::None,
+                    }
+                }; // <-- DashMap shard lock ALWAYS released before any `.await`!
+
+                match outcome {
+                    UnoOutcome::ToastOnly { text, alert } => {
+                        self.answer_callback(cb_id, &text, alert).await;
+                        return;
+                    }
+                    UnoOutcome::ToastAndEdit { toast, html } => {
+                        self.answer_callback(cb_id, &toast, false).await;
+                        self.edit_target_uno(&target, &html, lobby_chat).await;
+                        return;
+                    }
+                    UnoOutcome::None => {}
+                }
+            }
+        }
+
+        // 4. Interactive Inline Calculator (`calc:<token>`), Font (`font:<uid>:<style>`), Settings (`setting:<act>:<uid>`)
+        if let Some(tok) = data.strip_prefix("calc:") {
+            let key = target.key();
+            self.handle_calc_callback(cb_id, &key, tok, &target).await;
+            return;
+        }
+        if let Some(rest) = data.strip_prefix("font:") {
+            let segs: Vec<&str> = rest.splitn(2, ':').collect();
+            if segs.len() == 2 {
+                if let Ok(owner_uid) = segs[0].parse::<i64>() {
+                    self.handle_font_callback(cb_id, owner_uid, segs[1], &target)
+                        .await;
+                    return;
+                }
+            }
+        }
+        if let Some(rest) = data.strip_prefix("setting:") {
+            let segs: Vec<&str> = rest.splitn(2, ':').collect();
+            if segs.len() == 2 {
+                if let Ok(owner_uid) = segs[1].parse::<i64>() {
+                    self.handle_setting_callback(cb_id, actor_id, owner_uid, segs[0], &target)
+                        .await;
+                    return;
+                }
+            }
+        }
+
+        // 5. Interactive Help Pagination (`help:page:<n>` or `help:cat:<name>`) — works on inline & direct messages!
+        if let Some(rest) = data.strip_prefix("help:") {
+            self.answer_callback(cb_id, "", false).await;
+            if let Some(p) = rest.strip_prefix("page:") {
+                let page = p.parse::<usize>().unwrap_or(0);
+                let (html, markup) = build_help_menu_page(page);
+                self.edit_target_html(&target, html, Some(markup)).await;
+                return;
+            }
+            if let Some(cat) = rest.strip_prefix("cat:") {
+                let (html, markup) = build_help_category(cat);
+                self.edit_target_html(&target, html, Some(markup)).await;
+                return;
+            }
+        }
+
+        // 5. Restart Userbot (`restart_client`)
+        if data == "restart_client" {
+            self.answer_callback(cb_id, "🔄 Merestart Userbot Anda...", false).await;
+            if let Ok(Some(rec)) = self.db.get_ubot(actor_id).await {
+                match self.clients.hot_add_client(rec).await {
+                    Ok(_) => {
+                        self.edit_html(
+                            chat_id,
+                            msg_id,
+                            "✅ <b>Userbot Anda berhasil di-restart secara instan!</b>\nKetik <code>.ping</code> untuk memastikan.",
+                        )
+                        .await;
+                    }
+                    Err(e) => {
+                        self.edit_html(
+                            chat_id,
+                            msg_id,
+                            &format!("❌ Gagal restart (sesi kemungkinan expired): <code>{e}</code>\nGunakan /buatbot untuk login ulang."),
+                        )
+                        .await;
+                    }
+                }
+            } else {
+                self.edit_html(
+                    chat_id,
+                    msg_id,
+                    "⚠️ Data sesi Anda tidak ditemukan. Gunakan /buatbot untuk deploy ulang.",
+                )
+                .await;
+            }
+            return;
+        }
+
+        self.answer_callback(cb_id, "", false).await;
+
+        match data {
+            "start_payment" if chat_id != 0 => {
+                let msg = "🐣 <b>Small Ubot v2</b>\n\n\
+                           Silakan hubungi admin atau grup support @csbsupport untuk order paket <b>Small</b> atau <b>Smallpro</b>.\n\
+                           Setelah diaktifkan oleh seller, ketik /buatbot untuk login cepat via QR Code / OTP.";
+                let _ = self.send_html(chat_id, msg).await;
+            }
+            "about_start" if chat_id != 0 => {
+                let msg = "🤖 <b>Tentang Cilik SmallUbot v2</b>\n\n\
+                           Ditenagai mesin <b>Rust Core (Single-Process)</b> + <b>Isolated Voice Sidecar</b> untuk performa super ringan, anti-stuck <code>.copy</code>, dan login bebas gagal OTP via <b>QR Code</b>.";
+                let _ = self.send_html(chat_id, msg).await;
+            }
+            "saya_start" if chat_id != 0 => {
+                let plan = self.db.get_plan(actor_id).await.unwrap_or_else(|_| "Belum Aktif".into());
+                let exp = self
+                    .db
+                    .get_date_end(actor_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|d| d.with_timezone(&Jakarta).format("%d-%B-%Y WIB").to_string())
+                    .unwrap_or_else(|| "-".into());
+                let online = if self.clients.is_online(actor_id) { "Online 🟢" } else { "Offline 🔴" };
+                let _ = self
+                    .send_html(
+                        chat_id,
+                        &format!(
+                            "👤 <b>Profil Anda</b>\n\n• <b>ID:</b> <code>{actor_id}</code>\n• <b>Status:</b> {online}\n• <b>Plan:</b> <code>{plan}</code>\n• <b>Expired:</b> <code>{exp}</code>"
+                        ),
+                    )
+                    .await;
+            }
+            "tutorial" if chat_id != 0 => {
+                let _ = self
+                    .send_html(
+                        chat_id,
+                        "❓ <b>Tutorial Deploy v2</b>\n\n1. Hubungi seller/admin untuk aktivasi paket.\n2. Ketik /buatbot lalu tekan tombol <b>Buat via Web App</b>.\n3. Pilih tab <b>QR Code</b> (paling cepat & bebas masalah OTP) atau tab <b>Nomor HP / Email OTP</b>.",
+                    )
+                    .await;
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) async fn answer_callback(&self, cb_id: &str, text: &str, show_alert: bool) {
+        let mut payload = json!({
+            "callback_query_id": cb_id,
+            "show_alert": show_alert
+        });
+        if !text.is_empty() {
+            payload["text"] = json!(text);
+        }
+        let _ = self
+            .http
+            .post(self.api_url("answerCallbackQuery"))
+            .json(&payload)
+            .send()
+            .await;
+    }
+
+    pub(crate) async fn edit_target_html(
+        &self,
+        target: &EditTarget,
+        html: &str,
+        markup: Option<Value>,
+    ) {
+        let mut payload = match target {
+            EditTarget::Chat { chat_id, message_id } => json!({
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "text": html,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": true
+            }),
+            EditTarget::Inline(inline_id) => json!({
+                "inline_message_id": inline_id,
+                "text": html,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": true
+            }),
+        };
+        if let Some(rm) = markup {
+            payload["reply_markup"] = rm;
+        }
+        let _ = self
+            .http
+            .post(self.api_url("editMessageText"))
+            .json(&payload)
+            .send()
+            .await;
+    }
+
+    async fn edit_target_uno(&self, target: &EditTarget, html: &str, lobby_chat: i64) {
+        let markup = json!({
+            "inline_keyboard": [
+                [
+                    {"text": "➕ Gabung UNO", "callback_data": format!("uno:join:{lobby_chat}")},
+                    {"text": "▶️ Mulai Game", "callback_data": format!("uno:start:{lobby_chat}")}
+                ],
+                [
+                    {"text": "🃏 Tarik Kartu / Main", "callback_data": format!("uno:play:{lobby_chat}")}
+                ]
+            ]
+        });
+        self.edit_target_html(target, html, Some(markup)).await;
+    }
+
+    async fn edit_html(&self, chat_id: i64, message_id: i64, html: &str) {
+        self.edit_target_html(
+            &EditTarget::Chat { chat_id, message_id },
+            html,
+            None,
+        )
+        .await;
+    }
+
+    async fn download_bot_file(&self, file_id: &str) -> anyhow::Result<Vec<u8>> {
+        let resp: Value = self
+            .http
+            .get(self.api_url("getFile"))
+            .query(&[("file_id", file_id)])
+            .send()
+            .await?
+            .json()
+            .await?;
+        let file_size = resp
+            .pointer("/result/file_size")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as usize;
+        if file_size > MAX_BOT_DOWNLOAD_BYTES {
+            anyhow::bail!("Ukuran file melebihi batas 20 MB");
+        }
+        let file_path = resp
+            .pointer("/result/file_path")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow::anyhow!("file_path tidak ditemukan dari Bot API"))?;
+        let url = format!(
+            "https://api.telegram.org/file/bot{}/{file_path}",
+            self.config.bot_token
+        );
+        let bytes = self.http.get(url).send().await?.bytes().await?;
+        if bytes.len() > MAX_BOT_DOWNLOAD_BYTES {
+            anyhow::bail!("Ukuran file melebihi batas 20 MB");
+        }
+        Ok(bytes.to_vec())
+    }
+
+    async fn send_document_bytes(
+        &self,
+        chat_id: i64,
+        filename: &str,
+        bytes: Vec<u8>,
+        caption: &str,
+    ) -> anyhow::Result<()> {
+        let form = reqwest::multipart::Form::new()
+            .text("chat_id", chat_id.to_string())
+            .text("caption", caption.to_string())
+            .text("parse_mode", "HTML")
+            .part(
+                "document",
+                reqwest::multipart::Part::bytes(bytes).file_name(filename.to_string()),
+            );
+        self.http
+            .post(self.api_url("sendDocument"))
+            .multipart(form)
+            .send()
+            .await?;
+        Ok(())
+    }
+
+    async fn send_photo_bytes(&self, chat_id: i64, filename: &str, bytes: Vec<u8>) -> anyhow::Result<()> {
+        let form = reqwest::multipart::Form::new()
+            .text("chat_id", chat_id.to_string())
+            .part(
+                "photo",
+                reqwest::multipart::Part::bytes(bytes).file_name(filename.to_string()),
+            );
+        self.http
+            .post(self.api_url("sendPhoto"))
+            .multipart(form)
+            .send()
+            .await?;
+        Ok(())
+    }
+
+    async fn convert_pdf_to_images(&self, chat_id: i64, file_id: &str) -> anyhow::Result<()> {
+        let pdf_bytes = self.download_bot_file(file_id).await?;
+        let dir = tempfile::tempdir()?;
+        let pdf_path = dir.path().join("input.pdf");
+        tokio::fs::write(&pdf_path, &pdf_bytes).await?;
+
+        let out_prefix = dir.path().join("page");
+        let mut cmd = tokio::process::Command::new("pdftoppm");
+        cmd.args([
+            "-jpeg",
+            "-r",
+            "150",
+            "-l",
+            "20",
+            pdf_path.to_str().unwrap_or(""),
+            out_prefix.to_str().unwrap_or(""),
+        ])
+        .kill_on_drop(true);
+        let status = tokio::time::timeout(Duration::from_secs(60), cmd.status())
+            .await
+            .map_err(|_| anyhow::anyhow!("Konversi PDF timeout (>60 detik)"))?
+            .map_err(|_| anyhow::anyhow!("Utilitas pdftoppm (poppler-utils) belum terpasang di server"))?;
+        if !status.success() {
+            anyhow::bail!("pdftoppm gagal merender PDF");
+        }
+
+        let mut pages = Vec::new();
+        let mut rd = tokio::fs::read_dir(dir.path()).await?;
+        while let Some(entry) = rd.next_entry().await? {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("jpg") {
+                pages.push(p);
+            }
+        }
+        pages.sort();
+        if pages.is_empty() {
+            anyhow::bail!("Tidak ada halaman gambar yang dihasilkan");
+        }
+
+        for (i, page_path) in pages.into_iter().take(20).enumerate() {
+            if let Ok(bytes) = tokio::fs::read(&page_path).await {
+                let _ = self
+                    .send_photo_bytes(chat_id, &format!("page_{}.jpg", i + 1), bytes)
+                    .await;
+                tokio::time::sleep(Duration::from_millis(350)).await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn active_webapp_url(&self) -> String {
+        self.db
+            .get_var("SYSTEM", "WEB_APP_URL")
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| self.config.web_app_url.clone())
+            .trim_end_matches('/')
+            .to_string()
+    }
+
+    pub async fn send_html_with_markup(
+        &self,
+        chat_id: i64,
+        html: &str,
+        reply_markup: Option<Value>,
+    ) -> anyhow::Result<()> {
+        let mut payload = json!({
+            "chat_id": chat_id,
+            "text": html,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": true
+        });
+        if let Some(rm) = reply_markup {
+            payload["reply_markup"] = rm;
+        }
+        let _ = self
+            .http
+            .post(self.api_url("sendMessage"))
+            .json(&payload)
+            .send()
+            .await?;
+        Ok(())
+    }
+}
+
+pub fn evaluate_suit_winner(m1: &str, m2: &str) -> &'static str {
+    if m1 == m2 {
+        return "Seri! 🤝";
+    }
+    match (m1, m2) {
+        ("batu", "gunting") | ("gunting", "kertas") | ("kertas", "batu") => "Pemain 1 Menang! 🎉",
+        _ => "Pemain 2 Menang! 🎉",
+    }
+}
+
+fn random_uno_card() -> String {
+    const COLORS: &[&str] = &["🔴 Merah", "🔵 Biru", "🟢 Hijau", "🟡 Kuning"];
+    const VALUES: &[&str] = &["1", "2", "3", "4", "5", "6", "7", "8", "9", "+2", "Skip", "Reverse"];
+    let mut rng = rand::rng();
+    let c = COLORS[rng.random_range(0..COLORS.len())];
+    let v = VALUES[rng.random_range(0..VALUES.len())];
+    format!("{c} {v}")
+}
+
+pub(crate) fn build_help_menu_page(page: usize) -> (&'static str, Value) {
+    match page % 2 {
+        0 => (
+            "📚 <b>Menu Bantuan Cilik SmallUbot v2 (Halaman 1/2)</b>\nPilih kategori di bawah untuk melihat daftar perintah:",
+            json!({
+                "inline_keyboard": [
+                    [
+                        {"text": "📥 Copy & Media", "callback_data": "help:cat:copy"},
+                        {"text": "🎙️ Voice Chat", "callback_data": "help:cat:vc"}
+                    ],
+                    [
+                        {"text": "📢 Gcast & Admin", "callback_data": "help:cat:admin"},
+                        {"text": "🛡️ AFK/PM/AutoReact", "callback_data": "help:cat:auto"}
+                    ],
+                    [
+                        {"text": "📝 Notes & Filter", "callback_data": "help:cat:notes"},
+                        {"text": "⬇️ Downloader", "callback_data": "help:cat:dl"}
+                    ],
+                    [
+                        {"text": "Halaman 2 ➡️", "callback_data": "help:page:1"}
+                    ]
+                ]
+            }),
+        ),
+        _ => (
+            "📚 <b>Menu Bantuan Cilik SmallUbot v2 (Halaman 2/2)</b>\nPilih kategori di bawah untuk melihat daftar perintah:",
+            json!({
+                "inline_keyboard": [
+                    [
+                        {"text": "🎨 Stiker & Edit", "callback_data": "help:cat:sticker"},
+                        {"text": "🧰 AI, Crypto & Tools", "callback_data": "help:cat:tools"}
+                    ],
+                    [
+                        {"text": "🔔 Logs & Post", "callback_data": "help:cat:logs"},
+                        {"text": "🎮 Games & Fun", "callback_data": "help:cat:fun"}
+                    ],
+                    [
+                        {"text": "📄 PDF Tools Bot", "callback_data": "help:cat:pdf"}
+                    ],
+                    [
+                        {"text": "⬅️ Halaman 1", "callback_data": "help:page:0"}
+                    ]
+                ]
+            }),
+        ),
+    }
+}
+
+fn build_help_category(cat: &str) -> (&'static str, Value) {
+    let text = match cat {
+        "copy" => "📥 <b>Copy &amp; Media Streaming</b>\n• <code>.copy &lt;link&gt;</code> — Salin konten public/restricted\n• <code>.copyme &lt;link&gt;</code> — Salin ke Saved Messages\n• <code>.mcopy &lt;link&gt;</code> — Media Group (Pro)\n• <code>.scopy &lt;link&gt;</code> — Story (Pro)\n• <code>.send</code> / <code>.sendme</code> / <code>.cancelcopy</code>",
+        "vc" => "🎙️ <b>Voice Chat &amp; CilikAI</b>\n• <code>.startvc</code>, <code>.stopvc</code>, <code>.vctitle</code>\n• <code>.joinvc</code> / <code>.naik</code>, <code>.gbut</code>, <code>.runyek</code>, <code>.leavevc</code> / <code>.turun</code>\n• <code>.cilikai on|off</code> &amp; <code>.cilikai ask &lt;tanya&gt;</code>",
+        "admin" => "📢 <b>Gcast, Moderasi &amp; Locks</b>\n• <code>.gcast</code>, <code>.addbl</code>, <code>.delbl</code>, <code>.listbl</code>\n• <code>.ban</code>, <code>.unban</code>, <code>.mute</code>, <code>.unmute</code>, <code>.kick</code>, <code>.pin</code>, <code>.unpin</code>, <code>.del</code>, <code>.purge</code>, <code>.zombies</code>\n• <code>.lock</code>, <code>.unlock</code>, <code>.locks</code>, <code>.staff</code>, <code>.invite</code>, <code>.join</code>, <code>.leave</code>",
+        "auto" => "🛡️ <b>AFK, PM Permit &amp; AutoReact</b>\n• <code>.afk [alasan]</code>, <code>.unafk</code>\n• <code>.pmpermit on|off</code>, <code>.ok</code>, <code>.no</code>\n• <code>.autoreact &lt;target&gt; &lt;emoji/random&gt;</code>, <code>.delreact</code>, <code>.listreact</code>",
+        "notes" => "📝 <b>Notes, Filter &amp; SUDO</b>\n• <code>.save</code>, <code>.get</code>, <code>.notes</code>, <code>.clear</code>\n• <code>.filter</code>, <code>.filters</code>, <code>.stop</code>\n• <code>.addsudo</code>, <code>.delsudo</code>, <code>.listsudo</code>",
+        "dl" => "⬇️ <b>Downloader Sosmed &amp; YouTube</b>\n• <code>.dl &lt;link&gt;</code> (TikTok, IG, FB, Twitter/X, YouTube)\n• <code>.pic &lt;query&gt;</code> — Cari gambar Pinterest\n• <code>.vid &lt;judul&gt;</code> &amp; <code>.song &lt;judul&gt;</code>",
+        "sticker" => "🎨 <b>Stiker, Converter &amp; Media Edit</b>\n• <code>.kang</code>, <code>.tosticker</code>, <code>.toimg</code>, <code>.tiny</code>, <code>.mmf</code>, <code>.stt</code>, <code>.packinfo</code>, <code>.q</code>\n• <code>.togif</code>, <code>.tomp3</code>, <code>.toogg</code>, <code>.totext</code>, <code>.carbon</code>, <code>.rmbg</code>, <code>.ocr</code>, <code>.write</code>, <code>.bon</code>, <code>.tolink</code>",
+        "tools" => "🧰 <b>AI, Crypto, QR, Reminders &amp; Tools</b>\n• <code>.ai</code>, <code>.tr</code>, <code>.qrgen</code>, <code>.qrread</code>, <code>.font</code>, <code>.hitung</code>, <code>.tgm</code>, <code>.adzan</code>\n• <code>.price</code>, <code>.conv</code>, <code>.remind</code>, <code>.remindme</code>, <code>.sremind</code> (Pro)\n• <code>.tagall</code>, <code>.canceltag</code>, <code>.spam</code>, <code>.dspam</code>, <code>.stats</code>, <code>.limit</code>, <code>.sg</code>, <code>.id</code>, <code>.whois</code>, <code>.prefix</code>, <code>.ping</code>",
+        "logs" => "🔔 <b>Logger, Auto-Post &amp; Secret Msg</b>\n• <code>.logs on|off</code>, <code>.logdel on|off</code>, <code>.setlogs</code> (Pro)\n• <code>.post</code>, <code>.addpost</code>, <code>.delpost</code>, <code>.listpost</code> (Pro)\n• <code>.msg @user pesan rahasia</code>",
+        "fun" => "🎮 <b>Games &amp; Animasi</b>\n• <code>.suit @user</code>, <code>.uno</code>, <code>.asupan</code>, <code>.ayang</code>, <code>.ayang2</code>\n• <code>.addanim</code>, <code>.delanim</code>, <code>.listanim</code>, <code>*nama</code>, <code>.love</code>, <code>.dino</code>, <code>.santet</code>, dll",
+        _ => "📄 <b>PDF Tools di Bot</b>\n• <code>/imgtopdf</code> → kirim foto-foto → ketik <code>/done</code>\n• Reply file PDF lalu ketik <code>/toimage</code> untuk ubah ke gambar JPEG",
+    };
+    (
+        text,
+        json!({ "inline_keyboard": [[{"text": "🔙 Kembali ke Menu", "callback_data": "help:page:0"}]] }),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evaluates_suit_rules_correctly() {
+        assert_eq!(evaluate_suit_winner("batu", "gunting"), "Pemain 1 Menang! 🎉");
+        assert_eq!(evaluate_suit_winner("kertas", "gunting"), "Pemain 2 Menang! 🎉");
+        assert_eq!(evaluate_suit_winner("batu", "batu"), "Seri! 🤝");
+    }
+}

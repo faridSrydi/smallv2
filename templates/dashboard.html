@@ -1,0 +1,1719 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cilik Smallbot - Dashboard Monitoring</title>
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=Inter:wght@300;400;500;600;700&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet">
+    <!-- Bootstrap 5 CSS -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <!-- Bootstrap Icons -->
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.5/font/bootstrap-icons.css">
+    <!-- Chart.js -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        :root {
+            --primary: #4f46e5;
+            --primary-hover: #4338ca;
+            --primary-light: #e0e7ff;
+            --success: #10b981;
+            --success-light: #d1fae5;
+            --warning: #f59e0b;
+            --warning-light: #fef3c7;
+            --danger: #ef4444;
+            --danger-light: #fee2e2;
+            --dark: #0f172a;
+            --muted: #64748b;
+            --bg-body: #f8fafc;
+            --card-border: #e2e8f0;
+        }
+
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: var(--bg-body);
+            color: var(--dark);
+            overflow-x: hidden;
+        }
+
+        h1, h2, h3, h4, h5, h6, .navbar-brand {
+            font-family: 'Plus Jakarta Sans', sans-serif;
+            font-weight: 700;
+        }
+
+        /* Layout Structure */
+        .wrapper {
+            display: flex;
+            width: 100%;
+            align-items: stretch;
+            min-height: 100vh;
+        }
+
+        /* Floating Sidebar */
+        #sidebar {
+            min-width: 240px;
+            max-width: 240px;
+            background: #ffffff;
+            color: var(--dark);
+            transition: all 0.3s;
+            border-right: 1px solid #e2e8f0;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            position: fixed;
+            top: 0;
+            bottom: 0;
+            z-index: 1000;
+        }
+
+        #content {
+            width: calc(100% - 240px);
+            margin-left: 240px;
+            min-height: 100vh;
+            transition: all 0.3s;
+            padding: 24px;
+        }
+
+        .sidebar-header {
+            padding: 20px;
+            border-bottom: 1px solid #f1f5f9;
+            display: flex;
+            align-items: center;
+        }
+
+        .sidebar-menu {
+            padding: 15px 10px;
+            flex-grow: 1;
+            overflow-y: auto;
+        }
+
+        .sidebar-menu .nav-link {
+            display: flex;
+            align-items: center;
+            padding: 10px 14px;
+            font-size: 13px;
+            font-weight: 600;
+            color: #64748b;
+            border-radius: 8px;
+            margin-bottom: 6px;
+            transition: all 0.2s ease;
+            font-family: 'Plus Jakarta Sans', sans-serif;
+        }
+
+        .sidebar-menu .nav-link i {
+            font-size: 16px;
+            margin-right: 10px;
+            transition: transform 0.2s ease;
+        }
+
+        .sidebar-menu .nav-link:hover {
+            background-color: #f8fafc;
+            color: var(--primary);
+        }
+
+        .sidebar-menu .nav-link:hover i {
+            transform: translateX(3px);
+        }
+
+        .sidebar-menu .nav-link.active {
+            background-color: var(--primary-light);
+            color: var(--primary);
+            position: relative;
+        }
+
+        .sidebar-menu .nav-link.active::after {
+            content: '';
+            position: absolute;
+            left: 0;
+            top: 20%;
+            height: 60%;
+            width: 3px;
+            background-color: var(--primary);
+            border-radius: 0 3px 3px 0;
+        }
+
+        .sidebar-footer {
+            padding: 15px;
+            border-top: 1px solid #f1f5f9;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .avatar-mock {
+            width: 36px;
+            height: 36px;
+            border-radius: 50%;
+            background-color: var(--primary-light);
+            color: var(--primary);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 700;
+            font-size: 13px;
+        }
+
+        /* Mobile Header */
+        .mobile-header {
+            display: none;
+            background-color: #ffffff;
+            border-bottom: 1px solid #e2e8f0;
+            position: sticky;
+            top: 0;
+            z-index: 998;
+        }
+
+        /* Top Header Area */
+        .page-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 24px;
+            gap: 15px;
+            flex-wrap: wrap;
+        }
+
+        .header-title h4 {
+            margin-bottom: 2px;
+            color: var(--dark);
+            font-size: 20px;
+        }
+
+        .header-title p {
+            font-size: 13px;
+            color: var(--muted);
+            margin: 0;
+        }
+
+        /* Cards & Widgets */
+        .card {
+            border: 1px solid var(--card-border);
+            border-radius: 12px;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.01);
+            background: #ffffff;
+            padding: 16px !important;
+            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+
+        .card:hover {
+            box-shadow: 0 8px 20px rgba(15, 23, 42, 0.03);
+            transform: translateY(-1px);
+        }
+
+        .metric-icon-box {
+            width: 40px;
+            height: 40px;
+            border-radius: 10px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 18px;
+        }
+
+        .bg-primary-soft { background-color: var(--primary-light); color: var(--primary); }
+        .bg-success-soft { background-color: var(--success-light); color: var(--success); }
+        .bg-info-soft { background-color: #e0f2fe; color: #0284c7; }
+        .bg-warning-soft { background-color: var(--warning-light); color: var(--warning); }
+        .bg-danger-soft { background-color: var(--danger-light); color: var(--danger); }
+        
+        .plan-badge-small {
+            background-color: #f1f5f9;
+            color: #475569;
+            padding: 2px 8px;
+            border-radius: 12px;
+            font-size: 10px;
+            font-weight: 700;
+            display: inline-flex;
+            align-items: center;
+            border: 1px solid #e2e8f0;
+            letter-spacing: 0.3px;
+        }
+        .plan-badge-pro {
+            background-color: #e0e7ff;
+            color: #4f46e5;
+            padding: 2px 8px;
+            border-radius: 12px;
+            font-size: 10px;
+            font-weight: 700;
+            display: inline-flex;
+            align-items: center;
+            border: 1px solid #c7d2fe;
+            letter-spacing: 0.3px;
+        }
+
+        .progress {
+            background-color: #f1f5f9;
+            border-radius: 6px;
+            overflow: hidden;
+        }
+
+        /* Pill System Status Indicators */
+        .sys-pill {
+            padding: 6px 12px;
+            border-radius: 20px;
+            font-size: 12px;
+            font-weight: 600;
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            display: inline-flex;
+            align-items: center;
+        }
+
+        .pulse-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            margin-right: 6px;
+            display: inline-block;
+        }
+
+        .pulse-online {
+            background-color: var(--success);
+            animation: pulse-green 2s infinite;
+        }
+
+        .pulse-offline {
+            background-color: var(--danger);
+            animation: pulse-red 2s infinite;
+        }
+
+        @keyframes pulse-green {
+            0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7); }
+            70% { transform: scale(1); box-shadow: 0 0 0 5px rgba(16, 185, 129, 0); }
+            100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
+        }
+
+        @keyframes pulse-red {
+            0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7); }
+            70% { transform: scale(1); box-shadow: 0 0 0 5px rgba(239, 68, 68, 0); }
+            100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+        }
+
+        /* macOS Console Log Window */
+        .terminal-window {
+            background-color: #0f172a;
+            border-radius: 10px;
+            border: 1px solid #1e293b;
+            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.08);
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .terminal-header {
+            background-color: #1e293b;
+            padding: 10px 14px;
+            display: flex;
+            align-items: center;
+            border-bottom: 1px solid #334155;
+        }
+
+        .terminal-buttons {
+            display: flex;
+            gap: 6px;
+            margin-right: 12px;
+        }
+
+        .t-btn {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+        }
+        .tb-close { background-color: #ef4444; }
+        .tb-minimize { background-color: #f59e0b; }
+        .tb-expand { background-color: #10b981; }
+
+        .terminal-title {
+            color: #94a3b8;
+            font-size: 12px;
+            font-weight: 500;
+            font-family: 'Fira Code', monospace;
+        }
+
+        .logs-console {
+            background-color: #0f172a;
+            color: #f1f5f9;
+            font-family: 'Fira Code', monospace;
+            font-size: 12px;
+            padding: 15px;
+            height: 380px;
+            overflow-y: auto;
+        }
+
+        /* Beautiful Tables */
+        .table>:not(caption)>*>* {
+            padding: 12px 16px;
+            border-bottom-color: #f1f5f9;
+        }
+        .table th {
+            font-family: 'Plus Jakarta Sans', sans-serif;
+            font-weight: 700;
+            font-size: 12px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            color: #64748b;
+            background-color: #f8fafc;
+        }
+        .table td {
+            font-size: 13px;
+        }
+        
+        .client-online-badge {
+            background-color: #d1fae5;
+            color: #065f46;
+            padding: 2px 8px;
+            border-radius: 12px;
+            font-size: 10px;
+            font-weight: 600;
+            display: inline-flex;
+            align-items: center;
+        }
+
+        .client-offline-badge {
+            background-color: #f3f4f6;
+            color: #374151;
+            padding: 2px 8px;
+            border-radius: 12px;
+            font-size: 10px;
+            font-weight: 600;
+            display: inline-flex;
+            align-items: center;
+        }
+
+        .btn-action-round {
+            width: 28px;
+            height: 28px;
+            border-radius: 6px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            border: 1px solid #e2e8f0;
+            background-color: #ffffff;
+            color: #64748b;
+            transition: all 0.2s;
+            margin-right: 2px;
+            font-size: 12px;
+        }
+
+        .btn-action-round:hover {
+            color: var(--primary);
+            border-color: var(--primary);
+            background-color: var(--primary-light);
+        }
+        .btn-action-round.btn-delete:hover {
+            color: var(--danger);
+            border-color: var(--danger);
+            background-color: var(--danger-light);
+        }
+
+        /* Suggestions Board */
+        .suggestion-card {
+            border-left: 4px solid var(--primary) !important;
+        }
+        .fs-7 { font-size: 13px !important; }
+        .fs-8 { font-size: 11.5px !important; }
+        .fs-9 { font-size: 10px !important; }
+        .btn-primary-soft {
+            background-color: var(--primary-light);
+            color: var(--primary);
+            font-weight: 600;
+        }
+        .btn-primary-soft:hover {
+            background-color: var(--primary);
+            color: #ffffff;
+        }
+        
+        /* Form Styling */
+        .form-control, .form-select {
+            border-radius: 8px;
+            padding: 8px 12px;
+            border: 1px solid #cbd5e1;
+            font-size: 13px;
+        }
+        .form-control:focus, .form-select:focus {
+            border-color: var(--primary);
+            box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.12);
+        }
+
+        .btn-primary {
+            background-color: var(--primary);
+            border-color: var(--primary);
+            font-weight: 600;
+            border-radius: 8px;
+            padding: 8px 16px;
+            font-size: 13px;
+        }
+        .btn-primary:hover {
+            background-color: var(--primary-hover);
+            border-color: var(--primary-hover);
+        }
+
+        /* Responsive Breakpoints */
+        @media (max-width: 991.98px) {
+            #sidebar {
+                margin-left: -240px;
+                position: fixed;
+                top: 0;
+                bottom: 0;
+                z-index: 1001;
+                box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
+            }
+            #sidebar.active {
+                margin-left: 0;
+            }
+            #content {
+                width: 100%;
+                margin-left: 0;
+                padding: 16px;
+            }
+            .mobile-header {
+                display: flex !important;
+                align-items: center;
+                justify-content: space-between;
+                padding: 12px 16px;
+                background-color: #ffffff;
+                border-bottom: 1px solid #e2e8f0;
+                position: sticky;
+                top: 0;
+                z-index: 999;
+            }
+            .page-header {
+                flex-direction: column;
+                align-items: flex-start;
+                gap: 12px;
+                margin-bottom: 20px;
+            }
+            .page-header .d-flex {
+                width: 100%;
+                justify-content: flex-start;
+                flex-wrap: wrap;
+                gap: 8px;
+            }
+            .sys-pill {
+                padding: 5px 10px;
+                font-size: 11px;
+            }
+        }
+
+        /* Overlay Scrim for Mobile when sidebar is active */
+        .sidebar-overlay {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            background: rgba(15, 23, 42, 0.4);
+            z-index: 1000;
+            backdrop-filter: blur(2px);
+        }
+        .sidebar-overlay.active {
+            display: block;
+        }
+
+        /* Animasi Transisi Tab */
+        .tab-pane {
+            animation: fadeIn 0.4s ease;
+        }
+
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(6px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        /* Prevent Auto-Zoom on mobile devices when input is focused */
+        @media (max-width: 767.98px) {
+            .form-control, 
+            .form-control-sm,
+            .form-select, 
+            .form-select-sm,
+            textarea,
+            input {
+                font-size: 16px !important;
+            }
+        }
+    </style>
+</head>
+<body>
+
+<!-- Sidebar Overlay for Mobile -->
+<div class="sidebar-overlay" id="sidebar-overlay"></div>
+
+<!-- Mobile Header -->
+<div class="mobile-header">
+    <div class="d-flex align-items-center">
+        <button class="btn btn-link text-dark p-0 me-3" id="sidebarCollapse">
+            <i class="bi bi-list fs-3"></i>
+        </button>
+        <i class="bi bi-cpu-fill text-primary fs-4 me-2"></i>
+        <span class="fs-6 fw-bold">Cilik Smallbot</span>
+    </div>
+    <div class="avatar-mock" style="width: 32px; height: 32px; font-size: 12px;">AD</div>
+</div>
+
+<div class="wrapper">
+    <!-- ==================== SIDEBAR ==================== -->
+    <nav id="sidebar">
+        <div class="sidebar-header">
+            <i class="bi bi-cpu-fill text-primary fs-4 me-2"></i>
+            <span class="fs-5 fw-bold" style="letter-spacing: -0.5px;">Cilik Smallbot</span>
+        </div>
+        <div class="sidebar-menu">
+            <div class="nav flex-column nav-pills" id="v-pills-tab" role="tablist" aria-orientation="vertical">
+                <button class="nav-link active text-start" id="tab-overview" data-bs-toggle="pill" data-bs-target="#pane-overview" type="button" role="tab"><i class="bi bi-grid-1x2-fill"></i>Overview</button>
+                <button class="nav-link text-start" id="tab-clients" data-bs-toggle="pill" data-bs-target="#pane-clients" type="button" role="tab"><i class="bi bi-people-fill"></i>Userbots</button>
+                <button class="nav-link text-start" id="tab-logs" data-bs-toggle="pill" data-bs-target="#pane-logs" type="button" role="tab"><i class="bi bi-terminal-fill"></i>Live Logs</button>
+                <button class="nav-link text-start" id="tab-suggestions" data-bs-toggle="pill" data-bs-target="#pane-suggestions" type="button" role="tab"><i class="bi bi-chat-quote-fill"></i>Suggestions</button>
+                <button class="nav-link text-start" id="tab-broadcast" data-bs-toggle="pill" data-bs-target="#pane-broadcast" type="button" role="tab"><i class="bi bi-megaphone-fill"></i>Broadcast</button>
+            </div>
+        </div>
+        <div class="sidebar-footer">
+            <div class="avatar-mock">AD</div>
+            <div class="flex-grow-1">
+                <div class="fw-bold lh-sm text-truncate" style="font-size: 13px;">Administrator</div>
+                <div class="text-muted lh-sm text-truncate" id="user-role" style="font-size: 11px;">Cilik Web Admin</div>
+            </div>
+            <button class="btn btn-link p-0 text-danger" id="btn-logout" title="Keluar"><i class="bi bi-box-arrow-right fs-5"></i></button>
+        </div>
+    </nav>
+
+    <!-- ==================== MAIN CONTENT AREA ==================== -->
+    <div id="content">
+        <!-- Top header row -->
+        <div class="page-header">
+            <div class="header-title">
+                <h4 id="header-greeting">Selamat Datang, Admin 👋</h4>
+            </div>
+            <!-- Dynamic Badges -->
+            <div class="d-flex gap-2 align-items-center">
+                <div class="sys-pill">
+                    <span class="pulse-dot pulse-online" id="db-status-dot"></span>
+                    <span>MongoDB: <strong id="db-status-text">Checking...</strong></span>
+                </div>
+                <div class="sys-pill">
+                    <span class="pulse-dot pulse-online" id="redis-status-dot"></span>
+                    <span>Redis: <strong id="redis-status-text">Checking...</strong></span>
+                </div>
+            </div>
+        </div>
+
+        <div class="tab-content" id="v-pills-tabContent">
+            
+            <!-- ==================== TAB OVERVIEW ==================== -->
+            <div class="tab-pane fade show active" id="pane-overview" role="tabpanel">
+                <!-- Metrics Grid -->
+                <div class="row g-3 mb-4">
+                    <div class="col-12 col-sm-6 col-lg-3">
+                        <div class="card p-3">
+                            <div class="d-flex justify-content-between align-items-center mb-2">
+                                <span class="text-muted fw-semibold fs-7">CPU Server</span>
+                                <div class="metric-icon-box bg-primary-soft">
+                                    <i class="bi bi-cpu"></i>
+                                </div>
+                            </div>
+                            <h4 class="mb-2 fw-bold" id="stat-cpu">0%</h4>
+                            <div class="progress" style="height: 5px;">
+                                <div class="progress-bar" id="bar-cpu" style="width: 0%"></div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="col-12 col-sm-6 col-lg-3">
+                        <div class="card p-3">
+                            <div class="d-flex justify-content-between align-items-center mb-2">
+                                <span class="text-muted fw-semibold fs-7">RAM Server</span>
+                                <div class="metric-icon-box bg-success-soft">
+                                    <i class="bi bi-memory"></i>
+                                </div>
+                            </div>
+                            <h4 class="mb-2 fw-bold" id="stat-ram">0 / 0 GB</h4>
+                            <div class="progress" style="height: 5px;">
+                                <div class="progress-bar bg-success" id="bar-ram" style="width: 0%"></div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="col-12 col-sm-6 col-lg-3">
+                        <div class="card p-3">
+                            <div class="d-flex justify-content-between align-items-center mb-2">
+                                <span class="text-muted fw-semibold fs-7">Active Client Bots</span>
+                                <div class="metric-icon-box bg-info-soft">
+                                    <i class="bi bi-robot"></i>
+                                </div>
+                            </div>
+                            <h4 class="mb-0 mt-1 fw-bold" id="stat-clients">0 / 0</h4>
+                        </div>
+                    </div>
+                    <div class="col-12 col-sm-6 col-lg-3">
+                        <div class="card p-3">
+                            <div class="d-flex justify-content-between align-items-center mb-2">
+                                <span class="text-muted fw-semibold fs-7">Active Worker Nodes</span>
+                                <div class="metric-icon-box bg-warning-soft">
+                                    <i class="bi bi-diagram-3"></i>
+                                </div>
+                            </div>
+                            <h4 class="mb-0 mt-1 fw-bold" id="stat-workers">0</h4>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Charts Grid Row -->
+                <div class="row g-3 mb-4">
+                    <!-- Top Commands (Bar) -->
+                    <div class="col-12 col-md-6 col-lg-3">
+                        <div class="card p-3 h-100">
+                            <h6 class="mb-3 fw-bold text-muted text-center" style="font-size: 12px; text-transform: uppercase;">Top Commands (Bar)</h6>
+                            <div style="position: relative; height:200px;">
+                                <canvas id="commandsChart"></canvas>
+                            </div>
+                        </div>
+                    </div>
+                    <!-- Top Commands (Pie) -->
+                    <div class="col-12 col-md-6 col-lg-3">
+                        <div class="card p-3 h-100">
+                            <h6 class="mb-3 fw-bold text-muted text-center" style="font-size: 12px; text-transform: uppercase;">Top Commands (Pie)</h6>
+                            <div style="position: relative; height:200px;">
+                                <canvas id="commandsPieChart"></canvas>
+                            </div>
+                        </div>
+                    </div>
+                    <!-- Plan Comparison (Bar) -->
+                    <div class="col-12 col-md-6 col-lg-3">
+                        <div class="card p-3 h-100">
+                            <h6 class="mb-3 fw-bold text-muted text-center" style="font-size: 12px; text-transform: uppercase;">Plans Comparison (Bar)</h6>
+                            <div style="position: relative; height:200px;">
+                                <canvas id="plansBarChart"></canvas>
+                            </div>
+                        </div>
+                    </div>
+                    <!-- Plan Comparison (Pie/Doughnut) -->
+                    <div class="col-12 col-md-6 col-lg-3">
+                        <div class="card p-3 h-100">
+                            <h6 class="mb-3 fw-bold text-muted text-center" style="font-size: 12px; text-transform: uppercase;">Plans Comparison (Pie)</h6>
+                            <div style="position: relative; height:200px;">
+                                <canvas id="plansPieChart"></canvas>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- System Info Row -->
+                <div class="row mb-4">
+                    <div class="col-12">
+                        <div class="card p-3">
+                            <h6 class="mb-3 fw-bold text-muted" style="font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px;">System Information</h6>
+                            <div class="row g-2 text-center text-md-start">
+                                <div class="col-12 col-md-3 fs-7">
+                                    <span class="text-muted"><i class="bi bi-hdd-fill me-1"></i>Disk Storage:</span> 
+                                    <strong id="sys-disk" class="ms-1">0 GB / 0 GB</strong>
+                                </div>
+                                <div class="col-12 col-md-3 fs-7">
+                                    <span class="text-muted"><i class="bi bi-clock-fill me-1"></i>Web Uptime:</span> 
+                                    <strong id="web-uptime" class="text-primary ms-1">Loading...</strong>
+                                </div>
+                                <div class="col-12 col-md-3 fs-7">
+                                    <span class="text-muted"><i class="bi bi-cpu-fill me-1"></i>System OS:</span> 
+                                    <strong id="sys-os" class="ms-1">Loading...</strong>
+                                </div>
+                                <div class="col-12 col-md-3 fs-7">
+                                    <span class="text-muted"><i class="bi bi-filetype-py me-1"></i>Python Version:</span> 
+                                    <strong id="sys-py" class="ms-1">Loading...</strong>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ==================== TAB USERBOTS ==================== -->
+            <div class="tab-pane fade" id="pane-clients" role="tabpanel">
+                <div class="card p-3">
+                    <div class="d-flex justify-content-between align-items-center flex-wrap gap-3 mb-3">
+                        <h6 class="mb-0 fw-bold text-muted">Daftar Akun Userbot</h6>
+                        <div class="d-flex gap-2 align-items-center w-100 w-sm-auto justify-content-end">
+                            <input type="text" class="form-control form-control-sm flex-grow-1 flex-sm-grow-0" id="search-clients" placeholder="Cari User ID..." style="max-width: 180px; min-width: 120px;">
+                            <button class="btn btn-primary btn-sm px-3 text-nowrap" data-bs-toggle="modal" data-bs-target="#modalAddClient"><i class="bi bi-plus-lg me-1"></i>Tambah Akun</button>
+                        </div>
+                    </div>
+                    <div class="table-responsive">
+                        <table class="table align-middle">
+                            <thead>
+                                <tr>
+                                    <th>User ID</th>
+                                    <th class="d-none d-md-table-cell">API ID</th>
+                                    <th class="d-none d-md-table-cell">Plan</th>
+                                    <th class="d-none d-md-table-cell">Status</th>
+                                    <th class="d-none d-md-table-cell">Masa Aktif</th>
+                                    <th class="d-none d-md-table-cell">Worker Node</th>
+                                    <th class="text-end">Aksi Kontrol</th>
+                                </tr>
+                            </thead>
+                            <tbody id="clients-tbody">
+                                <tr>
+                                    <td colspan="7" class="text-center py-5 text-muted">Memuat data client...</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ==================== TAB LIVE LOGS ==================== -->
+            <div class="tab-pane fade" id="pane-logs" role="tabpanel">
+                <div class="card p-4">
+                    <div class="d-flex justify-content-between align-items-center flex-wrap gap-3 mb-4">
+                        <h5 class="mb-0">Live Streaming Logs</h5>
+                        <div class="d-flex align-items-center gap-3">
+                            <div class="form-check form-switch mb-0">
+                                <input class="form-check-input" type="checkbox" id="autoscroll-logs" checked>
+                                <label class="form-check-label text-muted fs-7" for="autoscroll-logs">Auto-Scroll</label>
+                            </div>
+                            <button class="btn btn-outline-secondary btn-sm" id="btn-clear-logs"><i class="bi bi-trash3 me-1"></i>Clear Screen</button>
+                        </div>
+                    </div>
+                    
+                    <!-- macOS Style Terminal Wrapper -->
+                    <div class="terminal-window">
+                        <div class="terminal-header">
+                            <div class="terminal-buttons">
+                                <div class="t-btn tb-close"></div>
+                                <div class="t-btn tb-minimize"></div>
+                                <div class="t-btn tb-expand"></div>
+                            </div>
+                            <div class="terminal-title">cilik_logs_feed ~ websockets</div>
+                        </div>
+                        <div class="logs-console" id="logs-area">
+                            <div class="text-muted">[Sistem] Menghubungkan ke WebSocket Log...</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ==================== TAB SUGGESTIONS ==================== -->
+            <div class="tab-pane fade" id="pane-suggestions" role="tabpanel">
+                <div class="card p-4">
+                    <h5 class="mb-4">Masukan & Saran Masuk</h5>
+                    <div class="row g-3" id="suggestions-container">
+                        <div class="col-12 text-center py-5 text-muted">Memuat suggestions...</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ==================== TAB BROADCAST ==================== -->
+            <div class="tab-pane fade" id="pane-broadcast" role="tabpanel">
+                <div class="card p-4" style="max-width: 600px;">
+                    <h5 class="mb-4">Pesan Siaran Baru (Broadcast)</h5>
+                    <form id="broadcast-form">
+                        <div class="mb-3">
+                            <label class="form-label fw-semibold text-dark">Pilih Tipe Pengiriman</label>
+                            <div class="d-flex gap-4">
+                                <div class="form-check">
+                                    <input class="form-check-input" type="radio" name="bc_type" id="bc_bot" value="bot" checked>
+                                    <label class="form-check-label" for="bc_bot">Bot Manager (PM Ke User)</label>
+                                </div>
+                                <div class="form-check">
+                                    <input class="form-check-input" type="radio" name="bc_type" id="bc_worker" value="worker">
+                                    <label class="form-check-label" for="bc_worker">Userbots (Gcast Grup)</label>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="mb-4">
+                            <label for="bc_message" class="form-label fw-semibold text-dark">Isi Pesan Siaran</label>
+                            <textarea class="form-control" id="bc_message" rows="6" placeholder="Ketik pesan yang ingin Anda siarkan di sini..." required></textarea>
+                        </div>
+                        <button type="submit" class="btn btn-primary w-100" id="btn-send-bc"><i class="bi bi-send-fill me-2"></i>Kirim Broadcast Sekarang</button>
+                    </form>
+                </div>
+            </div>
+
+        </div>
+    </div>
+</div>
+
+<!-- ==================== MODAL ADD CLIENT ==================== -->
+<div class="modal fade" id="modalAddClient" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered" style="max-width: 550px;">
+        <div class="modal-content border-0 card shadow">
+            <div class="modal-header border-bottom px-4">
+                <h5 class="modal-title">Tambah Akun Userbot Baru</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <form id="add-client-form">
+                <div class="modal-body px-4 py-3">
+                    <div class="mb-3">
+                        <label for="new_user_id" class="form-label fw-semibold text-dark">User ID Telegram</label>
+                        <input type="number" class="form-control" id="new_user_id" placeholder="Contoh: 1784606556" required>
+                    </div>
+                    <div class="mb-3">
+                        <label for="new_api_id" class="form-label fw-semibold text-dark">API ID</label>
+                        <input type="number" class="form-control" id="new_api_id" placeholder="Contoh: 123456" required>
+                    </div>
+                    <div class="mb-3">
+                        <label for="new_api_hash" class="form-label fw-semibold text-dark">API Hash</label>
+                        <input type="text" class="form-control" id="new_api_hash" placeholder="Masukkan API Hash" required>
+                    </div>
+                    <div class="mb-3">
+                        <label for="new_session" class="form-label fw-semibold text-dark">Session String</label>
+                        <textarea class="form-control" id="new_session" rows="4" placeholder="Masukkan String Session Pyrogram" required></textarea>
+                    </div>
+                </div>
+                <div class="modal-footer border-top px-4">
+                    <button type="button" class="btn btn-light px-3" data-bs-dismiss="modal">Batal</button>
+                    <button type="submit" class="btn btn-primary px-4">Simpan & Start</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<!-- ==================== MODAL REPLY SUGGESTION ==================== -->
+<div class="modal fade" id="modalReplySuggestion" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered" style="max-width: 550px;">
+        <div class="modal-content border-0 card shadow">
+            <div class="modal-header border-bottom px-4">
+                <h5 class="modal-title">Balas Saran / Masukan</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <form id="reply-suggestion-form">
+                <input type="hidden" id="reply-saran-id">
+                <input type="hidden" id="reply-user-id">
+                <div class="modal-body px-4 py-3">
+                    <div class="mb-3 bg-light p-3 rounded" style="border-left: 3px solid var(--primary);">
+                        <div class="text-muted mb-1" style="font-size: 10px; text-transform: uppercase;">Saran Dari <span id="reply-user-name-label" class="fw-semibold text-dark"></span>:</div>
+                        <p id="reply-saran-text-preview" class="mb-0 text-dark fs-7" style="white-space: pre-wrap; font-style: italic;"></p>
+                    </div>
+                    <div class="mb-3">
+                        <label for="reply-message-input" class="form-label fw-semibold text-dark">Pesan Balasan</label>
+                        <textarea class="form-control" id="reply-message-input" rows="4" placeholder="Ketik balasan Anda di sini..." required></textarea>
+                        <div class="form-text" style="font-size: 11px;">Format balasan akan otomatis menyertakan tag #ticket_&lt;tanggal&gt;-&lt;nomor&gt; ke user via Bot.</div>
+                    </div>
+                </div>
+                <div class="modal-footer border-top px-4">
+                    <button type="button" class="btn btn-light px-3" data-bs-dismiss="modal">Batal</button>
+                    <button type="submit" class="btn btn-primary px-4"><i class="bi bi-send-fill me-1"></i>Kirim Balasan</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<!-- ==================== MODAL EDIT EXPIRY ==================== -->
+<div class="modal fade" id="modalEditExpiry" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered" style="max-width: 550px;">
+        <div class="modal-content border-0 card shadow">
+            <div class="modal-header border-bottom px-4">
+                <h5 class="modal-title">Ubah Masa Aktif</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <form id="edit-expiry-form">
+                <input type="hidden" id="expiry-user-id">
+                <div class="modal-body px-4 py-3">
+                    <div class="mb-3">
+                        <label for="expiry-date-input" class="form-label fw-semibold">Tanggal & Waktu Expiry</label>
+                        <input type="datetime-local" class="form-control" id="expiry-date-input" required>
+                    </div>
+                </div>
+                <div class="modal-footer border-top px-4">
+                    <button type="button" class="btn btn-light px-3" data-bs-dismiss="modal">Batal</button>
+                    <button type="submit" class="btn btn-primary px-4">Update</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<!-- ==================== GENERIC CONFIRM MODAL ==================== -->
+<div class="modal fade" id="modalConfirm" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-sm">
+        <div class="modal-content border-0 card shadow m-3">
+            <div class="modal-header border-bottom-0 pb-0">
+                <h5 class="modal-title fw-bold" id="confirm-title">Konfirmasi</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body text-muted pt-2 fs-7" id="confirm-message">
+                Apakah Anda yakin ingin melakukan tindakan ini?
+            </div>
+            <div class="modal-footer border-top-0 pt-2 pb-3 justify-content-end gap-2">
+                <button type="button" class="btn btn-light btn-sm px-3" data-bs-dismiss="modal">Batal</button>
+                <button type="button" class="btn btn-primary btn-sm px-3" id="confirm-yes-btn">Ya, Lanjutkan</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- ==================== GENERIC ALERT MODAL ==================== -->
+<div class="modal fade" id="modalAlert" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-sm">
+        <div class="modal-content border-0 card shadow m-3">
+            <div class="modal-header border-bottom-0 pb-0 justify-content-between align-items-center">
+                <h5 class="modal-title fw-bold d-flex align-items-center gap-2" id="alert-title" style="font-size: 1rem;">
+                    <i class="bi bi-info-circle-fill text-primary" id="alert-icon"></i>
+                    <span id="alert-title-text">Notifikasi</span>
+                </h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body text-dark pt-3 fs-7" id="alert-message">
+                Pesan notifikasi.
+            </div>
+            <div class="modal-footer border-top-0 pt-2 pb-3">
+                <button type="button" class="btn btn-primary btn-sm w-100" data-bs-dismiss="modal">Mengerti</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Bootstrap 5 JS Bundle -->
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+
+<script>
+    // Custom Modal Dialog Helpers
+    const modalConfirmObj = new bootstrap.Modal(document.getElementById('modalConfirm'));
+    const modalAlertObj = new bootstrap.Modal(document.getElementById('modalAlert'));
+    let confirmCallback = null;
+
+    function showConfirm(message, title, callback) {
+        document.getElementById('confirm-title').innerText = title || 'Konfirmasi';
+        document.getElementById('confirm-message').innerText = message;
+        confirmCallback = callback;
+        modalConfirmObj.show();
+    }
+
+    document.getElementById('confirm-yes-btn').addEventListener('click', () => {
+        modalConfirmObj.hide();
+        if (confirmCallback) {
+            confirmCallback();
+            confirmCallback = null;
+        }
+    });
+
+    function showAlert(message, type = 'info', title = 'Notifikasi') {
+        const titleTextEl = document.getElementById('alert-title-text');
+        const iconEl = document.getElementById('alert-icon');
+        const msgEl = document.getElementById('alert-message');
+        
+        titleTextEl.innerText = title;
+        msgEl.innerText = message;
+        
+        iconEl.className = 'bi';
+        
+        if (type === 'success') {
+            iconEl.classList.add('bi-check-circle-fill', 'text-success');
+            titleTextEl.innerText = title || 'Berhasil';
+        } else if (type === 'error') {
+            iconEl.classList.add('bi-exclamation-triangle-fill', 'text-danger');
+            titleTextEl.innerText = title || 'Kesalahan';
+        } else {
+            iconEl.classList.add('bi-info-circle-fill', 'text-primary');
+            titleTextEl.innerText = title || 'Pesan';
+        }
+        
+        modalAlertObj.show();
+    }
+
+    // System Uptime & Greeting
+    const startTime = new Date();
+    function updateUptime() {
+        const diff = new Date() - startTime;
+        const hours = Math.floor(diff / 3600000);
+        const minutes = Math.floor((diff % 3600000) / 60000);
+        const seconds = Math.floor((diff % 60000) / 1000);
+        document.getElementById('web-uptime').innerText = `${hours}j ${minutes}m ${seconds}d`;
+    }
+    setInterval(updateUptime, 1000);
+
+    const now = new Date();
+    const hour = now.getHours();
+    let greeting = "Selamat Datang, Admin 👋";
+    if (hour < 12) greeting = "Selamat Pagi, Admin ☀️";
+    else if (hour < 17) greeting = "Selamat Siang, Admin 🌤️";
+    else greeting = "Selamat Malam, Admin 🌙";
+    document.getElementById('header-greeting').innerText = greeting;
+
+    // Chart.js Configuration
+    const ctx = document.getElementById('commandsChart').getContext('2d');
+    let commandsChart = new Chart(ctx, {
+        type: 'bar',
+        data: {
+            labels: [],
+            datasets: [{
+                label: 'Jumlah Eksekusi',
+                data: [],
+                backgroundColor: 'rgba(79, 70, 229, 0.85)',
+                hoverBackgroundColor: 'rgba(79, 70, 229, 1)',
+                borderRadius: 8,
+                borderWidth: 0,
+                barPercentage: 0.6
+            }]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+                legend: { display: false }
+            },
+            scales: {
+                y: { beginAtZero: true, grid: { color: '#f1f5f9' }, ticks: { color: '#64748b' } },
+                x: { grid: { display: false }, ticks: { color: '#64748b' } }
+            }
+        }
+    });
+
+    const ctxPie = document.getElementById('commandsPieChart').getContext('2d');
+    let commandsPieChart = new Chart(ctxPie, {
+        type: 'pie',
+        data: {
+            labels: [],
+            datasets: [{
+                data: [],
+                backgroundColor: [
+                    'rgba(79, 70, 229, 0.85)',
+                    'rgba(16, 185, 129, 0.85)',
+                    'rgba(245, 158, 11, 0.85)',
+                    'rgba(239, 68, 68, 0.85)',
+                    'rgba(59, 130, 246, 0.85)',
+                    'rgba(139, 92, 246, 0.85)'
+                ],
+                borderWidth: 1,
+                borderColor: '#ffffff'
+            }]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+                legend: {
+                    display: true,
+                    position: 'bottom',
+                    labels: { boxWidth: 10, font: { size: 9 }, color: '#64748b', padding: 4 }
+                }
+            }
+        }
+    });
+
+    const ctxPlansBar = document.getElementById('plansBarChart').getContext('2d');
+    let plansBarChart = new Chart(ctxPlansBar, {
+        type: 'bar',
+        data: {
+            labels: ['Small', 'Small Pro'],
+            datasets: [{
+                label: 'Jumlah Akun',
+                data: [0, 0],
+                backgroundColor: [
+                    'rgba(100, 116, 139, 0.85)',
+                    'rgba(79, 70, 229, 0.85)'
+                ],
+                borderRadius: 8,
+                borderWidth: 0,
+                barPercentage: 0.5
+            }]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+                legend: { display: false }
+            },
+            scales: {
+                y: { beginAtZero: true, grid: { color: '#f1f5f9' }, ticks: { color: '#64748b', stepSize: 1 } },
+                x: { grid: { display: false }, ticks: { color: '#64748b' } }
+            }
+        }
+    });
+
+    const ctxPlansPie = document.getElementById('plansPieChart').getContext('2d');
+    let plansPieChart = new Chart(ctxPlansPie, {
+        type: 'doughnut',
+        data: {
+            labels: ['Small', 'Small Pro'],
+            datasets: [{
+                data: [0, 0],
+                backgroundColor: [
+                    'rgba(148, 163, 184, 0.85)',
+                    'rgba(99, 102, 241, 0.85)'
+                ],
+                borderWidth: 2,
+                borderColor: '#ffffff'
+            }]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+                legend: {
+                    display: true,
+                    position: 'bottom',
+                    labels: { boxWidth: 12, font: { size: 10 }, color: '#64748b', padding: 8 }
+                }
+            },
+            cutout: '60%'
+        }
+    });
+
+    // Load Stats
+    async function loadStats() {
+        try {
+            const res = await fetch('/api/system/stats');
+            if (!res.ok) return;
+            const data = await res.json();
+            
+            document.getElementById('stat-cpu').innerText = `${data.system.cpu}%`;
+            document.getElementById('bar-cpu').style.width = `${data.system.cpu}%`;
+            
+            document.getElementById('stat-ram').innerText = `${(data.system.ram_total - data.system.ram_free).toFixed(1)} / ${data.system.ram_total} GB`;
+            document.getElementById('bar-ram').style.width = `${data.system.ram}%`;
+            
+            document.getElementById('sys-disk').innerText = `${(data.system.disk_total * (data.system.disk/100)).toFixed(1)} GB / ${data.system.disk_total} GB (${data.system.disk}%)`;
+            document.getElementById('sys-os').innerText = data.system.os;
+            document.getElementById('sys-py').innerText = data.system.python;
+
+            updateStatusDot('db-status-dot', 'db-status-text', data.db_connected);
+            updateStatusDot('redis-status-dot', 'redis-status-text', data.redis_connected);
+
+            document.getElementById('stat-clients').innerText = `${data.active_clients} / ${data.total_clients}`;
+            document.getElementById('stat-workers').innerText = `${data.active_workers} / ${data.needed_workers}`;
+
+            const labels = data.top_commands.map(item => `.${item.cmd}`);
+            const counts = data.top_commands.map(item => item.count);
+
+            // Update Top Commands (Bar)
+            commandsChart.data.labels = labels;
+            commandsChart.data.datasets[0].data = counts;
+            commandsChart.update();
+
+            // Update Top Commands (Pie)
+            commandsPieChart.data.labels = labels;
+            commandsPieChart.data.datasets[0].data = counts;
+            commandsPieChart.update();
+
+            // Update Plans Comparison
+            const smallCount = data.plan_stats ? data.plan_stats.small : 0;
+            const proCount = data.plan_stats ? data.plan_stats.pro : 0;
+
+            plansBarChart.data.datasets[0].data = [smallCount, proCount];
+            plansBarChart.update();
+
+            plansPieChart.data.datasets[0].data = [smallCount, proCount];
+            plansPieChart.update();
+        } catch (e) {
+            console.error("Error loading stats: ", e);
+        }
+    }
+
+    function updateStatusDot(dotId, textId, connected) {
+        const dot = document.getElementById(dotId);
+        const text = document.getElementById(textId);
+        if (connected) {
+            dot.className = "pulse-dot pulse-online";
+            text.innerText = "Online";
+        } else {
+            dot.className = "pulse-dot pulse-offline";
+            text.innerText = "Offline";
+        }
+    }
+
+    // Load Clients
+    let allClients = [];
+    async function loadClients() {
+        try {
+            const res = await fetch(`/api/clients?_t=${Date.now()}`);
+            if (!res.ok) return;
+            const data = await res.json();
+            allClients = data;
+            renderClients(allClients);
+        } catch (e) {
+            console.error(e);
+        }
+    }
+
+    function renderClients(clients) {
+        const tbody = document.getElementById('clients-tbody');
+        tbody.innerHTML = '';
+        if (clients.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted py-5">Tidak ada userbot terdaftar</td></tr>';
+            return;
+        }
+
+        clients.forEach(c => {
+            const statusBadge = c.is_active 
+                ? '<span class="client-online-badge"><i class="bi bi-check-circle-fill me-1"></i>Active</span>' 
+                : '<span class="client-offline-badge"><i class="bi bi-dash-circle-fill me-1"></i>Inactive</span>';
+            
+            const planUpper = (c.plan || 'small').toUpperCase();
+            const planClass = planUpper.includes('PRO') ? 'plan-badge-pro' : 'plan-badge-small';
+            const planBadge = `<span class="${planClass}">${planUpper}</span>`;
+
+            let expiryHtml = '';
+            let expiryHtmlMobile = '';
+            if (!c.expiry) {
+                expiryHtml = `<span class="text-muted">Tanpa Expiry</span>`;
+                expiryHtmlMobile = `<span class="text-muted" style="font-size: 11px;"><i class="bi bi-calendar-x me-1"></i>Tanpa Expiry</span>`;
+            } else {
+                const formattedDate = formatExpiryDate(c.expiry);
+                let formattedStr = c.expiry;
+                if (!formattedStr.includes('T') && formattedStr.includes(' ')) {
+                    formattedStr = formattedStr.replace(' ', 'T');
+                }
+                const expiryDate = new Date(formattedStr);
+                const now = new Date();
+                const diffTime = expiryDate - now;
+                
+                if (diffTime > 0) {
+                    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+                    expiryHtml = `
+                        <div class="d-flex flex-column">
+                            <span class="fw-semibold">${formattedDate}</span>
+                            <span class="badge bg-success-soft align-self-start mt-1" style="font-size: 10px;">Sisa ${diffDays} hari</span>
+                        </div>
+                    `;
+                    expiryHtmlMobile = `
+                        <div class="d-flex align-items-center gap-1 flex-wrap">
+                            <span class="badge bg-success-soft align-self-start mt-1" style="font-size: 10px;">Sisa ${diffDays} hari</span>
+                            <button class="btn btn-link p-0 text-primary ms-1 mt-1" style="font-size: 11px;" onclick="openEditExpiry(${c.user_id}, '${c.expiry || ''}')"><i class="bi bi-pencil-square"></i></button>
+                        </div>
+                    `;
+                } else {
+                    expiryHtml = `
+                        <div class="d-flex flex-column">
+                            <span class="text-decoration-line-through text-muted">${formattedDate}</span>
+                            <span class="badge bg-danger-soft align-self-start mt-1" style="font-size: 10px;">Expired</span>
+                        </div>
+                    `;
+                    expiryHtmlMobile = `
+                        <div class="d-flex align-items-center gap-1 flex-wrap">
+                            <span class="badge bg-danger-soft align-self-start mt-1" style="font-size: 10px;">Expired</span>
+                            <button class="btn btn-link p-0 text-primary ms-1 mt-1" style="font-size: 11px;" onclick="openEditExpiry(${c.user_id}, '${c.expiry || ''}')"><i class="bi bi-pencil-square"></i></button>
+                        </div>
+                    `;
+                }
+            }
+
+            const tr = document.createElement('tr');
+            tr.innerHTML = `
+                <td>
+                    <div class="d-flex flex-column gap-1">
+                        <strong style="font-size: 13px;">${c.user_id}</strong>
+                        <div class="d-md-none text-muted" style="font-size: 11px; margin-bottom: 2px;">API: <code>${c.api_id}</code></div>
+                        <div class="d-flex flex-wrap gap-1 align-items-center d-md-none">
+                            ${planBadge}
+                            ${statusBadge}
+                            ${c.worker_id !== -1 ? `<span class="badge bg-light text-dark border px-2 py-0.5" style="font-size: 9px; font-weight: 500;">Node #${c.worker_id}</span>` : ''}
+                        </div>
+                        <div class="d-md-none mt-1">
+                            ${expiryHtmlMobile}
+                        </div>
+                    </div>
+                </td>
+                <td class="d-none d-md-table-cell"><code>${c.api_id}</code></td>
+                <td class="d-none d-md-table-cell">${planBadge}</td>
+                <td class="d-none d-md-table-cell">${statusBadge}</td>
+                <td class="d-none d-md-table-cell">
+                    <div class="d-flex align-items-center gap-2">
+                        ${expiryHtml}
+                        <button class="btn-action-round" onclick="openEditExpiry(${c.user_id}, '${c.expiry || ''}')"><i class="bi bi-calendar-event"></i></button>
+                    </div>
+                </td>
+                <td class="d-none d-md-table-cell">${c.worker_id !== -1 ? `<span class="badge bg-light text-dark border px-2 py-1">Node #${c.worker_id}</span>` : '<span class="text-muted">-</span>'}</td>
+                <td class="text-end">
+                    <button class="btn-action-round" title="Start Client" onclick="clientAction(${c.user_id}, 'start')"><i class="bi bi-play-fill"></i></button>
+                    <button class="btn-action-round" title="Stop Client" onclick="clientAction(${c.user_id}, 'stop')"><i class="bi bi-pause-fill"></i></button>
+                    <button class="btn-action-round" title="Restart Client" onclick="clientAction(${c.user_id}, 'restart')"><i class="bi bi-arrow-clockwise"></i></button>
+                    <button class="btn-action-round btn-delete" title="Hapus Client" onclick="clientAction(${c.user_id}, 'delete')"><i class="bi bi-trash-fill"></i></button>
+                </td>
+            `;
+            tbody.appendChild(tr);
+        });
+    }
+
+    async function executeClientAction(userId, action) {
+        try {
+            const fd = new FormData();
+            fd.append('user_id', userId);
+            fd.append('action', action);
+            const res = await fetch('/api/clients/action', { method: 'POST', body: fd });
+            const data = await res.json();
+            if (data.success) {
+                showAlert(data.message, 'success', 'Berhasil');
+            } else {
+                showAlert(data.message, 'error', 'Gagal');
+            }
+            loadClients();
+            loadStats();
+        } catch (e) {
+            showAlert(e.message || e, 'error', 'Error');
+        }
+    }
+
+    function clientAction(userId, action) {
+        if (action === 'delete') {
+            showConfirm(`Hapus permanen data userbot ${userId}?`, 'Hapus Client', () => {
+                executeClientAction(userId, action);
+            });
+        } else {
+            executeClientAction(userId, action);
+        }
+    }
+
+    // Indonesian Date Formatter
+    function formatExpiryDate(dateStr) {
+        if (!dateStr) return 'Tanpa Expiry';
+        
+        let formattedStr = dateStr;
+        if (!formattedStr.includes('T') && formattedStr.includes(' ')) {
+            formattedStr = formattedStr.replace(' ', 'T');
+        }
+        
+        try {
+            const date = new Date(formattedStr);
+            if (isNaN(date.getTime())) return dateStr;
+            
+            const days = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+            const months = [
+                'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 
+                'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+            ];
+            
+            const dayName = days[date.getDay()];
+            const day = date.getDate();
+            const monthName = months[date.getMonth()];
+            const year = date.getFullYear();
+            const hours = String(date.getHours()).padStart(2, '0');
+            const minutes = String(date.getMinutes()).padStart(2, '0');
+            
+            return `${dayName}, ${day} ${monthName} ${year} - ${hours}:${minutes}`;
+        } catch (e) {
+            return dateStr;
+        }
+    }
+
+    // Modal Edit Expiry
+    const modalEditExpiryObj = new bootstrap.Modal(document.getElementById('modalEditExpiry'));
+    function openEditExpiry(userId, currentExpiry) {
+        document.getElementById('expiry-user-id').value = userId;
+        
+        let val = '';
+        if (currentExpiry) {
+            let formattedStr = currentExpiry;
+            if (!formattedStr.includes('T') && formattedStr.includes(' ')) {
+                formattedStr = formattedStr.replace(' ', 'T');
+            }
+            try {
+                const date = new Date(formattedStr);
+                if (!isNaN(date.getTime())) {
+                    const yyyy = date.getFullYear();
+                    const mm = String(date.getMonth() + 1).padStart(2, '0');
+                    const dd = String(date.getDate()).padStart(2, '0');
+                    const hh = String(date.getHours()).padStart(2, '0');
+                    const min = String(date.getMinutes()).padStart(2, '0');
+                    val = `${yyyy}-${mm}-${dd}T${hh}:${min}`;
+                }
+            } catch (e) {
+                val = '';
+            }
+        }
+        
+        document.getElementById('expiry-date-input').value = val;
+        modalEditExpiryObj.show();
+    }
+
+    document.getElementById('edit-expiry-form').addEventListener('submit', async function(e) {
+        e.preventDefault();
+        const userId = document.getElementById('expiry-user-id').value;
+        const expiry = document.getElementById('expiry-date-input').value;
+        try {
+            const fd = new FormData();
+            fd.append('user_id', userId);
+            fd.append('expiry_date', expiry);
+            const res = await fetch('/api/clients/expiry', { method: 'POST', body: fd });
+            const data = await res.json();
+            modalEditExpiryObj.hide();
+            if (data.success) {
+                showAlert(data.message, 'success', 'Masa Aktif Diperbarui');
+            } else {
+                showAlert(data.message, 'error', 'Gagal Memperbarui');
+            }
+            loadClients();
+        } catch (e) {
+            showAlert(e.message || e, 'error', 'Error');
+        }
+    });
+
+    // Modal Add Client
+    const modalAddClientObj = new bootstrap.Modal(document.getElementById('modalAddClient'));
+    document.getElementById('add-client-form').addEventListener('submit', async function(e) {
+        e.preventDefault();
+        const userId = document.getElementById('new_user_id').value;
+        const apiId = document.getElementById('new_api_id').value;
+        const apiHash = document.getElementById('new_api_hash').value;
+        const session = document.getElementById('new_session').value;
+        
+        try {
+            const fd = new FormData();
+            fd.append('user_id', userId);
+            fd.append('api_id', apiId);
+            fd.append('api_hash', apiHash);
+            fd.append('session_string', session);
+            
+            const res = await fetch('/api/clients/add', { method: 'POST', body: fd });
+            const data = await res.json();
+            modalAddClientObj.hide();
+            if (data.success) {
+                showAlert(data.message, 'success', 'Akun Ditambahkan');
+            } else {
+                showAlert(data.message, 'error', 'Gagal Menambahkan');
+            }
+            document.getElementById('add-client-form').reset();
+            loadClients();
+            loadStats();
+        } catch (e) {
+            showAlert(e.message || e, 'error', 'Error');
+        }
+    });
+
+    // Search filtration
+    document.getElementById('search-clients').addEventListener('input', function(e) {
+        const query = e.target.value.toLowerCase().trim();
+        const filtered = allClients.filter(c => 
+            c.user_id.toString().includes(query) || 
+            (c.plan && c.plan.toLowerCase().includes(query)) ||
+            (c.expiry && c.expiry.toLowerCase().includes(query))
+        );
+        renderClients(filtered);
+    });
+
+    // Load Suggestions
+    async function loadSuggestions() {
+        const container = document.getElementById('suggestions-container');
+        try {
+            const res = await fetch('/api/suggestions');
+            if (!res.ok) return;
+            const data = await res.json();
+            
+            container.innerHTML = '';
+            if (data.length === 0) {
+                container.innerHTML = '<div class="col-12 text-center text-muted py-5">Kotak saran kosong.</div>';
+                return;
+            }
+
+            data.forEach((s, idx) => {
+                const card = document.createElement('div');
+                card.className = 'col-md-4 col-sm-6 mb-2';
+                
+                let isDict = typeof s === 'object' && s !== null;
+                let text = isDict ? s.text : s;
+                let id = isDict ? s.id : s;
+                let ticketId = isDict ? s.ticket_id : '';
+                let userId = isDict ? s.user_id : null;
+                let userName = isDict ? s.user_name : 'Unknown';
+                let username = isDict ? s.username : null;
+
+                const ticketLabel = ticketId ? `#${ticketId}` : `Saran #${idx + 1}`;
+                const usernameText = username ? ` (@${username})` : '';
+                const senderHtml = userId 
+                    ? `<span class="text-secondary fw-semibold">${userName}</span>${usernameText}<br><code class="text-muted" style="font-size: 10px;">ID: ${userId}</code>`
+                    : `<span class="text-muted">Anonim</span>`;
+
+                card.innerHTML = `
+                    <div class="card suggestion-card p-3 h-100 d-flex flex-column justify-content-between shadow-sm border-0" style="border-radius: 12px; transition: all 0.3s ease;">
+                        <div>
+                            <div class="d-flex justify-content-between align-items-start mb-2">
+                                <span class="badge bg-primary-soft text-primary fs-9 px-2 py-1">${ticketLabel}</span>
+                                <i class="bi bi-chat-left-quote text-primary opacity-50 fs-5"></i>
+                            </div>
+                            <p class="mb-3 text-dark fs-7" style="white-space: pre-wrap; font-style: italic; line-height: 1.4;">"${text}"</p>
+                        </div>
+                        <div>
+                            <div class="border-top pt-2 mb-2" style="font-size: 11px;">
+                                <div class="text-muted mb-1" style="font-size: 9px; text-transform: uppercase; letter-spacing: 0.5px;">Pengirim:</div>
+                                <div>${senderHtml}</div>
+                            </div>
+                            <div class="d-flex justify-content-between align-items-center border-top pt-2">
+                                ${userId ? `<button class="btn btn-primary-soft btn-sm py-1 px-2 fs-8 border-0" onclick="replySuggestion('${id}', '${encodeURIComponent(text)}', '${userId}', '${encodeURIComponent(userName)}')"><i class="bi bi-reply-fill me-1"></i>Balas</button>` : '<span></span>'}
+                                <button class="btn btn-outline-danger btn-sm py-1 px-2 border-0 fs-8" onclick="deleteSuggestion('${id}')"><i class="bi bi-trash3 me-1"></i>Hapus</button>
+                            </div>
+                        </div>
+                    </div>
+                `;
+                container.appendChild(card);
+            });
+        } catch(e) {
+            console.error(e);
+        }
+    }
+
+    async function executeDeleteSuggestion(id) {
+        try {
+            const fd = new FormData();
+            fd.append('id', id);
+            const res = await fetch('/api/suggestions/delete', { method: 'POST', body: fd });
+            const data = await res.json();
+            if (data.success) {
+                showAlert(data.message, 'success', 'Saran Dihapus');
+            } else {
+                showAlert(data.message, 'error', 'Gagal Menghapus');
+            }
+            loadSuggestions();
+        } catch(e) {
+            showAlert(e.message || e, 'error', 'Error');
+        }
+    }
+
+    function deleteSuggestion(id) {
+        showConfirm("Hapus saran ini secara permanen?", "Hapus Saran", () => {
+            executeDeleteSuggestion(id);
+        });
+    }
+
+    // Modal Reply Suggestion Form Actions
+    const modalReplyObj = new bootstrap.Modal(document.getElementById('modalReplySuggestion'));
+
+    function replySuggestion(id, text, userId, userName) {
+        document.getElementById('reply-saran-id').value = id;
+        document.getElementById('reply-user-id').value = userId;
+        document.getElementById('reply-user-name-label').innerText = decodeURIComponent(userName);
+        document.getElementById('reply-saran-text-preview').innerText = decodeURIComponent(text);
+        document.getElementById('reply-message-input').value = '';
+        modalReplyObj.show();
+    }
+
+    document.getElementById('reply-suggestion-form').addEventListener('submit', async function(e) {
+        e.preventDefault();
+        const saranId = document.getElementById('reply-saran-id').value;
+        const userId = document.getElementById('reply-user-id').value;
+        const replyText = document.getElementById('reply-message-input').value;
+        
+        try {
+            const fd = new FormData();
+            fd.append('saran_id', saranId);
+            fd.append('user_id', userId);
+            fd.append('reply_text', replyText);
+            
+            const res = await fetch('/api/suggestions/reply', { method: 'POST', body: fd });
+            const data = await res.json();
+            modalReplyObj.hide();
+            if (data.success) {
+                showAlert(data.message, 'success', 'Balasan Terkirim');
+            } else {
+                showAlert(data.message, 'error', 'Gagal Mengirim Balasan');
+            }
+        } catch (e) {
+            showAlert(e.message || e, 'error', 'Error');
+        }
+    });
+
+    // Broadcast
+    document.getElementById('broadcast-form').addEventListener('submit', async function(e) {
+        e.preventDefault();
+        const bcType = document.querySelector('input[name="bc_type"]:checked').value;
+        const text = document.getElementById('bc_message').value;
+        try {
+            const fd = new FormData();
+            fd.append('type', bcType);
+            fd.append('text', text);
+            const res = await fetch('/api/broadcast', { method: 'POST', body: fd });
+            const data = await res.json();
+            if (data.success) {
+                showAlert(data.message, 'success', 'Broadcast Dikirim');
+            } else {
+                showAlert(data.message, 'error', 'Gagal Broadcast');
+            }
+            document.getElementById('bc_message').value = '';
+        } catch(e) {
+            showAlert(e.message || e, 'error', 'Error');
+        }
+    });
+
+    // WebSocket Logs
+    let socket;
+    function connectLogs() {
+        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const wsUrl = `${protocol}//${window.location.host}/ws/logs`;
+        const logsArea = document.getElementById('logs-area');
+        
+        socket = new WebSocket(wsUrl);
+        socket.onopen = () => {
+            logsArea.innerHTML = '<div class="text-success">[System] Sukses tersambung ke Live Logs. Mengalirkan log...</div>';
+        };
+        socket.onmessage = (event) => {
+            const data = JSON.parse(event.data);
+            const entry = document.createElement('div');
+            
+            let logClass = "log-INFO";
+            if (data.includes("WARNING") || data.includes("WARN")) logClass = "log-WARNING";
+            else if (data.includes("ERROR") || data.includes("CRITICAL")) logClass = "log-ERROR";
+            
+            entry.className = `log-entry ${logClass}`;
+            entry.innerText = data;
+            logsArea.appendChild(entry);
+            
+            while (logsArea.children.length > 500) {
+                logsArea.removeChild(logsArea.firstChild);
+            }
+            if (document.getElementById('autoscroll-logs').checked) {
+                logsArea.scrollTop = logsArea.scrollHeight;
+            }
+        };
+        socket.onclose = () => {
+            const entry = document.createElement('div');
+            entry.className = "text-danger mt-2";
+            entry.innerText = "[System] Sambungan logs terputus. Mencoba menyambung kembali dalam 5 detik...";
+            logsArea.appendChild(entry);
+            setTimeout(connectLogs, 5000);
+        };
+    }
+
+    document.getElementById('btn-clear-logs').addEventListener('click', () => {
+        document.getElementById('logs-area').innerHTML = '<div class="text-muted">[System] Konsol dibersihkan.</div>';
+    });
+
+    // Logout
+    document.getElementById('btn-logout').addEventListener('click', () => {
+        showConfirm("Apakah Anda yakin ingin logout dari dashboard?", "Logout", async () => {
+            try {
+                await fetch('/api/auth/logout', { method: 'POST' });
+                window.location.href = '/login';
+            } catch(e) {
+                showAlert(e.message || e, 'error', 'Error');
+            }
+        });
+    });
+
+    // Initial load
+    loadStats();
+    setInterval(loadStats, 5000);
+
+    document.getElementById('tab-overview').addEventListener('click', loadStats);
+    document.getElementById('tab-clients').addEventListener('click', loadClients);
+    document.getElementById('tab-suggestions').addEventListener('click', loadSuggestions);
+    
+    // Connect WebSocket
+    connectLogs();
+
+    // Responsive Sidebar Toggler
+    const sidebar = document.getElementById('sidebar');
+    const overlay = document.getElementById('sidebar-overlay');
+    const collapseBtn = document.getElementById('sidebarCollapse');
+
+    if (collapseBtn) {
+        collapseBtn.addEventListener('click', function() {
+            sidebar.classList.toggle('active');
+            overlay.classList.toggle('active');
+        });
+    }
+
+    if (overlay) {
+        overlay.addEventListener('click', function() {
+            sidebar.classList.remove('active');
+            overlay.classList.remove('active');
+        });
+    }
+
+    // Close sidebar on link clicks on mobile
+    document.querySelectorAll('#sidebar .nav-link').forEach(link => {
+        link.addEventListener('click', () => {
+            if (window.innerWidth < 992) {
+                sidebar.classList.remove('active');
+                overlay.classList.remove('active');
+            }
+        });
+    });
+</script>
+</body>
+</html>

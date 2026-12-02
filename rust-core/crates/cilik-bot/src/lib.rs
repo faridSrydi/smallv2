@@ -1,0 +1,452 @@
+pub mod inline;
+pub mod pdf_tools;
+pub mod polling;
+
+use anyhow::{Context, Result};
+use chrono::{DateTime, Duration as ChronoDuration, Timelike, Utc};
+use chrono_tz::Asia::Jakarta;
+use cilik_config::AppConfig;
+use cilik_db::AppDatabase;
+use cilik_plugins::manager::is_subscription_expired;
+use cilik_plugins::ClientManager;
+use dashmap::DashMap;
+use serde_json::json;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
+use tracing::{error, info, warn};
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SuitState {
+    pub p1_move: Option<String>,
+    pub p2_move: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct UnoLobby {
+    pub players: Vec<(i64, String)>,
+    pub started: bool,
+    pub turn_idx: usize,
+    pub top_card: String,
+}
+
+/// Lightweight Telegram Bot API Manager for control-plane messaging:
+/// - Sends expiry reminders (H-3 to H-1 at 04:30 WIB)
+/// - Cleans up expired userbots every 15 minutes with instant hot-remove (zero worker restart!)
+/// - Notifies users when sessions are revoked
+/// - Sends admin broadcast & suggestion replies from the Web Dashboard
+/// - Enforces strict RBAC for `/set`, `/small`, `/smallpro`, `/upgradepro`, `/onsmall`, `/ceksmall`
+/// - Handles `/control` hot-restart, `/setup`, `/delubot`, secret whisper popups, Suit & UNO games
+#[derive(Clone)]
+pub struct BotManager {
+    config: Arc<AppConfig>,
+    db: AppDatabase,
+    clients: ClientManager,
+    http: reqwest::Client,
+    /// Short 60s dedup window so repeat revokes later ALWAYS still notify the user!
+    notified_revoked: Arc<Mutex<HashMap<i64, Instant>>>,
+    pub(crate) suit_games: Arc<DashMap<String, (SuitState, Instant)>>,
+    pub(crate) uno_lobbies: Arc<DashMap<i64, (UnoLobby, Instant)>>,
+    pub(crate) pdf_collectors: Arc<DashMap<i64, (Vec<Vec<u8>>, usize, Instant)>>,
+    pub(crate) calc_buffers: Arc<DashMap<String, (String, Instant)>>,
+    pub(crate) font_texts: Arc<DashMap<i64, (String, Instant)>>,
+}
+
+impl BotManager {
+    pub fn new(config: Arc<AppConfig>, db: AppDatabase, clients: ClientManager) -> Result<Self> {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .context("Failed to create BotManager HTTP client")?;
+        Ok(Self {
+            config,
+            db,
+            clients,
+            http,
+            notified_revoked: Arc::new(Mutex::new(HashMap::new())),
+            suit_games: Arc::new(DashMap::new()),
+            uno_lobbies: Arc::new(DashMap::new()),
+            pdf_collectors: Arc::new(DashMap::new()),
+            calc_buffers: Arc::new(DashMap::new()),
+            font_texts: Arc::new(DashMap::new()),
+        })
+    }
+
+    fn api_url(&self, method: &str) -> String {
+        format!("https://api.telegram.org/bot{}/{method}", self.config.bot_token)
+    }
+
+    /// Send an HTML message via Telegram Bot API with HTTP 429 retry_after handling and accurate error status.
+    pub async fn send_html(&self, chat_id: i64, html: &str) -> Result<()> {
+        let payload = json!({
+            "chat_id": chat_id,
+            "text": html,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": true
+        });
+        for attempt in 0..2 {
+            let resp = self
+                .http
+                .post(self.api_url("sendMessage"))
+                .json(&payload)
+                .send()
+                .await?;
+
+            if resp.status().is_success() {
+                return Ok(());
+            }
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            if status.as_u16() == 429 && attempt == 0 {
+                let retry_secs = serde_json::from_str::<serde_json::Value>(&body)
+                    .ok()
+                    .and_then(|v| v.pointer("/parameters/retry_after").and_then(|r| r.as_u64()))
+                    .unwrap_or(5)
+                    .min(30);
+                tokio::time::sleep(Duration::from_secs(retry_secs)).await;
+                continue;
+            }
+            warn!(chat_id, %status, body = %body, "Bot API sendMessage returned error");
+            anyhow::bail!("Bot API sendMessage failed ({status}): {body}");
+        }
+        anyhow::bail!("Bot API sendMessage exhausted retries")
+    }
+
+    /// Broadcast an announcement from the Web Dashboard to all registered userbot owners.
+    pub async fn broadcast_to_users(&self, html: &str) -> usize {
+        let bots = match self.db.get_userbots().await {
+            Ok(b) => b,
+            Err(e) => {
+                error!("Failed fetching userbots for bot broadcast: {e}");
+                return 0;
+            }
+        };
+        let mut sent = 0;
+        for bot in bots {
+            if self.send_html(bot.user_id, html).await.is_ok() {
+                sent += 1;
+            }
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        }
+        sent
+    }
+
+    /// Strictly authorized `/set <user_id> <days|now>` handler.
+    /// Rejects anyone not in `OWNER_ID` / `ADMINS` (fixes critical Broken Access Control in v1!).
+    pub async fn handle_admin_set_expiry(
+        &self,
+        actor_user_id: i64,
+        target_user_id: i64,
+        days_or_now: &str,
+    ) -> Result<String> {
+        if !self.config.is_admin(actor_user_id) {
+            anyhow::bail!("Akses ditolak: hanya Owner/Admin yang dapat menggunakan /set.");
+        }
+
+        let new_exp = if days_or_now.eq_ignore_ascii_case("now") {
+            Utc::now()
+        } else {
+            let days: i64 = days_or_now
+                .parse()
+                .context("Jumlah hari harus berupa angka atau 'now'")?;
+            Utc::now() + ChronoDuration::days(days)
+        };
+
+        self.db.set_date_end(target_user_id, new_exp).await?;
+        self.clients.set_expiry_cache(target_user_id, Some(new_exp));
+
+        let jkt = new_exp.with_timezone(&Jakarta);
+        // Instant kill when admin expires a user (`/set <uid> now` or past date)
+        if new_exp <= Utc::now() && !self.config.is_admin(target_user_id) {
+            self.expire_and_unload_user(target_user_id, Some(new_exp))
+                .await;
+            return Ok(format!(
+                "✅ Masa aktif <code>{target_user_id}</code> diakhiri (<code>{} WIB</code>) & userbot <b>langsung dihentikan</b>.",
+                jkt.format("%d-%m-%Y %H:%M")
+            ));
+        }
+
+        Ok(format!(
+            "✅ Masa aktif <code>{target_user_id}</code> diperbarui ke <code>{} WIB</code>.",
+            jkt.format("%d-%m-%Y %H:%M")
+        ))
+    }
+
+    /// Strictly authorized seller activation (`/small` or `/smallpro` inside `SELLER_GROUP`).
+    pub async fn handle_seller_activate(
+        &self,
+        chat_id: i64,
+        seller_id: i64,
+        target_user_id: i64,
+        plan: &str,
+        months: i64,
+    ) -> Result<String> {
+        if !self.config.is_seller_group(chat_id) && !self.config.is_admin(seller_id) {
+            anyhow::bail!("Perintah seller hanya dapat digunakan di grup seller resmi.");
+        }
+        if !(1..=12).contains(&months) {
+            anyhow::bail!("Durasi paket harus antara 1 hingga 12 bulan.");
+        }
+        let normalized_plan = if plan.eq_ignore_ascii_case("smallpro") {
+            "smallpro"
+        } else {
+            "small"
+        };
+
+        let add_days = ChronoDuration::days(months * 30);
+        let base = self
+            .db
+            .get_date_end(target_user_id)
+            .await?
+            .filter(|dt| *dt > Utc::now())
+            .unwrap_or_else(Utc::now);
+        let new_expiry = base + add_days;
+
+        self.db.set_plan(target_user_id, normalized_plan).await?;
+        self.clients
+            .hot_cache()
+            .set_plan(target_user_id, normalized_plan.to_string());
+        self.db.add_prem(target_user_id).await?;
+        self.db.add_seller_buyer(target_user_id, seller_id).await?;
+        self.db.set_date_end(target_user_id, new_expiry).await?;
+        self.clients.set_expiry_cache(target_user_id, Some(new_expiry));
+
+        let jkt = new_expiry.with_timezone(&Jakarta);
+        Ok(format!(
+            "✅ Done!\n\nUser ID: <code>{target_user_id}</code>\nPlan: <b>{normalized_plan}</b> | <code>{months} bulan</code>\nExpired: <code>{}</code>",
+            jkt.format("%d-%B-%Y")
+        ))
+    }
+
+    /// Spawn all control-plane background loops (expiry cleanup, revoke notifier, 04:30 WIB reminders).
+    pub fn spawn_background_loops(&self, cancel: CancellationToken) {
+        // 1. Revoked session notifier (every 30s)
+        let rev_self = self.clone();
+        let rev_cancel = cancel.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(30));
+            loop {
+                tokio::select! {
+                    _ = rev_cancel.cancelled() => break,
+                    _ = interval.tick() => {
+                        if let Err(e) = rev_self.check_revoked_once().await {
+                            warn!("Revoked check error: {e}");
+                        }
+                    }
+                }
+            }
+        });
+
+        // 2. Expired userbot cleanup (every 2 minutes — union scan across DB + RAM, zero worker restarts!)
+        let exp_self = self.clone();
+        let exp_cancel = cancel.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(120));
+            loop {
+                tokio::select! {
+                    _ = exp_cancel.cancelled() => break,
+                    _ = interval.tick() => {
+                        if let Err(e) = exp_self.cleanup_expired_once().await {
+                            warn!("Expired cleanup error: {e}");
+                        }
+                    }
+                }
+            }
+        });
+
+        // 3. Daily 04:30 WIB expiry reminder
+        let rem_self = self.clone();
+        let rem_cancel = cancel.clone();
+        tokio::spawn(async move {
+            loop {
+                let sleep_dur = duration_until_next_0430_wib();
+                tokio::select! {
+                    _ = rem_cancel.cancelled() => break,
+                    _ = tokio::time::sleep(sleep_dur) => {
+                        if let Err(e) = rem_self.send_expiry_reminders_once().await {
+                            warn!("Expiry reminder error: {e}");
+                        }
+                    }
+                }
+            }
+        });
+
+        // 4. Periodic RAM cache pruner (every 10 minutes — prevents unbounded DashMap growth)
+        let prune_self = self.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(600));
+            interval.tick().await;
+            loop {
+                tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    _ = interval.tick() => {
+                        prune_self.prune_ephemeral_maps();
+                        prune_self.clients.prune_ephemeral_caches();
+                    }
+                }
+            }
+        });
+    }
+
+    pub fn prune_ephemeral_maps(&self) {
+        let now = Instant::now();
+        self.pdf_collectors
+            .retain(|_, (_, _, ts)| now.duration_since(*ts) < Duration::from_secs(900));
+        self.suit_games
+            .retain(|_, (_, ts)| now.duration_since(*ts) < Duration::from_secs(1800));
+        self.uno_lobbies
+            .retain(|_, (_, ts)| now.duration_since(*ts) < Duration::from_secs(1800));
+        self.calc_buffers
+            .retain(|_, (_, ts)| now.duration_since(*ts) < Duration::from_secs(1800));
+        self.font_texts
+            .retain(|_, (_, ts)| now.duration_since(*ts) < Duration::from_secs(1800));
+    }
+
+    async fn check_revoked_once(&self) -> Result<()> {
+        let revoked = self.db.get_revoked().await?;
+        let now = Instant::now();
+        for uid in revoked {
+            let _ = self.db.remove_revoked(uid).await;
+
+            let recently_sent = {
+                let mut seen = self.notified_revoked.lock().await;
+                seen.retain(|_, ts| now.duration_since(*ts) < Duration::from_secs(60));
+                if seen.contains_key(&uid) {
+                    true
+                } else {
+                    seen.insert(uid, now);
+                    false
+                }
+            };
+            if recently_sent {
+                continue;
+            }
+
+            let exp = self.db.get_date_end(uid).await.ok().flatten();
+            let remaining_msg = if let Some(dt) = exp.filter(|d| *d > Utc::now()) {
+                let jkt = dt.with_timezone(&Jakarta);
+                format!(
+                    "\n\n✅ <b>Sisa masa aktif Anda tetap aman</b> sampai <code>{} WIB</code>.\n\
+                     Akses <code>/buatbot</code> sudah dibuka otomatis — silakan login ulang via <b>QR Code</b> atau <b>OTP</b> tanpa bayar lagi.",
+                    jkt.format("%d-%B-%Y %H:%M")
+                )
+            } else {
+                "\n\nSilakan perpanjang paket lalu gunakan <code>/buatbot</code> untuk login kembali."
+                    .to_string()
+            };
+
+            let _ = self
+                .send_html(
+                    uid,
+                    &format!("⚠️ <b>Sesi SmallUbot Anda terputus/keluar dari perangkat Telegram.</b>{remaining_msg}"),
+                )
+                .await;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+        Ok(())
+    }
+
+    /// Immediately stop, purge DB records (including `prem`), and notify an expired user.
+    pub async fn expire_and_unload_user(&self, uid: i64, exp: Option<DateTime<Utc>>) {
+        let plan = self
+            .db
+            .get_plan(uid)
+            .await
+            .unwrap_or_else(|_| "small".to_string());
+        let exp_label = exp
+            .map(|d| d.with_timezone(&Jakarta).format("%d-%B-%Y %H:%M WIB").to_string())
+            .unwrap_or_else(|| "Tidak terdaftar".to_string());
+
+        // Instant hot-remove from Rust memory + full DB cleanup (ubot, date_id, active_client, prem)
+        self.clients.purge_expired_client(uid).await;
+
+        info!(user_id = uid, "Expired userbot unloaded & purged cleanly");
+        let msg = format!(
+            "😞 <b>Maaf, Small Ubot Anda telah berakhir/kedaluwarsa</b>\n\n\
+             • <b>Plan Sebelumnya:</b> <code>{}</code>\n\
+             • <b>Masa Aktif:</b> <code>{exp_label}</code>\n\n\
+             Silakan perpanjang masa aktif Userbot untuk melanjutkan.",
+            plan.to_uppercase()
+        );
+        let _ = self.send_html(uid, &msg).await;
+    }
+
+    async fn cleanup_expired_once(&self) -> Result<()> {
+        let now = Utc::now();
+
+        // Union of ALL known userbot IDs: active_clients + client.ubot + currently online in RAM!
+        let mut all_uids: HashSet<i64> = self
+            .db
+            .get_active_clients()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        if let Ok(bots) = self.db.get_userbots().await {
+            for b in bots {
+                all_uids.insert(b.user_id);
+            }
+        }
+        for info in self.clients.list_runtime_info() {
+            all_uids.insert(info.user_id);
+        }
+
+        for uid in all_uids {
+            if self.config.is_admin(uid) {
+                continue;
+            }
+            let exp = self.db.get_date_end(uid).await?;
+            self.clients.set_expiry_cache(uid, exp);
+            if is_subscription_expired(exp, now) {
+                self.expire_and_unload_user(uid, exp).await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn send_expiry_reminders_once(&self) -> Result<()> {
+        let now = Utc::now();
+        let active_ids = self.db.get_active_clients().await?;
+
+        for uid in active_ids {
+            let Some(exp) = self.db.get_date_end(uid).await? else {
+                continue;
+            };
+            let secs_left = (exp - now).num_seconds();
+            let days_left = ((secs_left as f64) / 86400.0).ceil() as i64;
+            if (1..=3).contains(&days_left) {
+                let plan = self.db.get_plan(uid).await.unwrap_or_else(|_| "small".to_string());
+                let jkt = exp.with_timezone(&Jakarta);
+                let msg = format!(
+                    "⚠️ <b>Pemberitahuan Masa Aktif</b>\n\n\
+                     • <b>Plan:</b> <code>{}</code>\n\
+                     • <b>Masa Aktif:</b> <code>{} WIB</code>\n\
+                     • <b>Sisa Hari:</b> <code>{days_left} hari lagi</code>\n\n\
+                     Segera perpanjang agar Userbot Anda tidak terhenti.",
+                    plan.to_uppercase(),
+                    jkt.format("%d-%B-%Y %H:%M")
+                );
+                let _ = self.send_html(uid, &msg).await;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn duration_until_next_0430_wib() -> Duration {
+    let now = Utc::now().with_timezone(&Jakarta);
+    let mut target = now
+        .with_hour(4)
+        .and_then(|d| d.with_minute(30))
+        .and_then(|d| d.with_second(0))
+        .and_then(|d| d.with_nanosecond(0))
+        .unwrap_or(now);
+
+    if now >= target {
+        target += ChronoDuration::days(1);
+    }
+    let secs = (target - now).num_seconds().max(60) as u64;
+    Duration::from_secs(secs)
+}
