@@ -12,6 +12,91 @@ pub struct AfkState {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct NoteEntry {
+    pub content: String,
+    pub buttons: Vec<String>,
+    pub media_type: Option<String>,
+    pub file_id: Option<String>,
+}
+
+impl NoteEntry {
+    pub fn has_buttons(&self) -> bool {
+        !self.buttons.is_empty()
+    }
+
+    pub fn has_media(&self) -> bool {
+        self.media_type.is_some() && self.file_id.is_some()
+    }
+
+    pub fn type_label(&self) -> String {
+        match (self.media_type.as_deref(), self.has_buttons()) {
+            (Some(mt), true) => format!("{mt} + button"),
+            (Some(mt), false) => mt.to_string(),
+            (None, true) => "text + button".to_string(),
+            (None, false) => "text".to_string(),
+        }
+    }
+
+    fn from_bson(val: &bson::Bson) -> Option<Self> {
+        match val {
+            bson::Bson::String(s) => Some(Self {
+                content: s.clone(),
+                buttons: Vec::new(),
+                media_type: None,
+                file_id: None,
+            }),
+            bson::Bson::Document(d) => {
+                let content = d.get_str("content").unwrap_or("").to_string();
+                let buttons = d
+                    .get_array("buttons")
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|b| b.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let media_type = d
+                    .get_str("media_type")
+                    .ok()
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                let file_id = d
+                    .get_str("file_id")
+                    .ok()
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                Some(Self {
+                    content,
+                    buttons,
+                    media_type,
+                    file_id,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn to_bson_doc(&self) -> Document {
+        let mut d = doc! {
+            "content": &self.content,
+            "buttons": self
+                .buttons
+                .iter()
+                .cloned()
+                .map(bson::Bson::String)
+                .collect::<Vec<_>>(),
+        };
+        if let Some(mt) = &self.media_type {
+            d.insert("media_type", mt);
+        }
+        if let Some(fid) = &self.file_id {
+            d.insert("file_id", fid);
+        }
+        d
+    }
+}
+
 impl AppDatabase {
     // ==================== AFK (`ubot.afk`) ====================
 
@@ -167,17 +252,30 @@ impl AppDatabase {
     // ==================== NOTES (`bot.notestextsample`) ====================
 
     pub async fn save_text_note(&self, user_id: i64, name: &str, text: &str) -> Result<()> {
+        let entry = NoteEntry {
+            content: text.to_string(),
+            ..Default::default()
+        };
+        self.save_rich_note(user_id, name, &entry).await
+    }
+
+    pub async fn save_rich_note(&self, user_id: i64, name: &str, note: &NoteEntry) -> Result<()> {
         let coll: Collection<Document> = self.db_bot().collection("notestextsample");
+        let val = if note.has_buttons() || note.has_media() {
+            bson::Bson::Document(note.to_bson_doc())
+        } else {
+            bson::Bson::String(note.content.clone())
+        };
         coll.update_one(
             doc! { "user_id": user_id },
-            doc! { "$set": { format!("notes.{name}"): text } },
+            doc! { "$set": { format!("notes.{name}"): val } },
         )
         .upsert(true)
         .await?;
         Ok(())
     }
 
-    pub async fn get_text_note(&self, user_id: i64, name: &str) -> Result<Option<String>> {
+    pub async fn get_rich_note(&self, user_id: i64, name: &str) -> Result<Option<NoteEntry>> {
         let coll: Collection<Document> = self.db_bot().collection("notestextsample");
         let Some(d) = coll.find_one(doc! { "user_id": user_id }).await? else {
             return Ok(None);
@@ -185,13 +283,34 @@ impl AppDatabase {
         let Ok(notes) = d.get_document("notes") else {
             return Ok(None);
         };
-        if let Ok(s) = notes.get_str(name) {
-            return Ok(Some(s.to_string()));
+        if let Some(v) = notes.get(name) {
+            return Ok(NoteEntry::from_bson(v));
+        }
+        let lower = name.to_ascii_lowercase();
+        for (k, v) in notes {
+            if k.to_ascii_lowercase() == lower {
+                return Ok(NoteEntry::from_bson(v));
+            }
         }
         Ok(None)
     }
 
+    pub async fn get_text_note(&self, user_id: i64, name: &str) -> Result<Option<String>> {
+        Ok(self.get_rich_note(user_id, name).await?.map(|n| n.content))
+    }
+
     pub async fn list_notes(&self, user_id: i64) -> Result<Vec<String>> {
+        let mut keys: Vec<String> = self
+            .list_rich_notes(user_id)
+            .await?
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        keys.sort();
+        Ok(keys)
+    }
+
+    pub async fn list_rich_notes(&self, user_id: i64) -> Result<Vec<(String, NoteEntry)>> {
         let coll: Collection<Document> = self.db_bot().collection("notestextsample");
         let Some(d) = coll.find_one(doc! { "user_id": user_id }).await? else {
             return Ok(vec![]);
@@ -199,7 +318,12 @@ impl AppDatabase {
         let Ok(notes) = d.get_document("notes") else {
             return Ok(vec![]);
         };
-        Ok(notes.keys().cloned().collect())
+        let mut out: Vec<(String, NoteEntry)> = notes
+            .iter()
+            .filter_map(|(k, v)| NoteEntry::from_bson(v).map(|entry| (k.clone(), entry)))
+            .collect();
+        out.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+        Ok(out)
     }
 
     pub async fn delete_note(&self, user_id: i64, name: &str) -> Result<()> {
@@ -209,6 +333,12 @@ impl AppDatabase {
             doc! { "$unset": { format!("notes.{name}"): "" } },
         )
         .await?;
+        Ok(())
+    }
+
+    pub async fn delete_all_notes(&self, user_id: i64) -> Result<()> {
+        let coll: Collection<Document> = self.db_bot().collection("notestextsample");
+        coll.delete_one(doc! { "user_id": user_id }).await?;
         Ok(())
     }
 

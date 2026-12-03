@@ -148,6 +148,57 @@ impl ClientManager {
         }
     }
 
+    /// Resolve a Telegram `@username` (or `t.me/username`) to `(user_id, full_name)` via any online MTProto client.
+    /// Used by Bot API seller/admin commands (`/small`, `/smallpro`, `/upgradepro`, `/onsmall`, `/ceksmall`, `/set`)
+    /// because Telegram's HTTP Bot API has no `resolveUsername` RPC.
+    pub async fn resolve_username_user(&self, raw_username: &str) -> std::result::Result<(i64, String), String> {
+        let clean = raw_username
+            .trim()
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .trim_start_matches("t.me/")
+            .trim_start_matches("telegram.me/")
+            .trim_start_matches('@')
+            .split(&['/', '?'][..])
+            .next()
+            .unwrap_or("")
+            .trim();
+
+        if clean.is_empty()
+            || clean.len() < 3
+            || !clean.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            return Err(format!("Format username <code>{}</code> tidak valid.", crate::plugins::escape_html(raw_username)));
+        }
+
+        // Prefer owner's online client, then fallback to any active userbot client
+        let client = self
+            .clients
+            .get(&self.config.owner_id)
+            .map(|c| c.client.clone())
+            .or_else(|| self.clients.iter().next().map(|e| e.client.clone()));
+
+        let Some(client) = client else {
+            return Err(
+                "Belum ada userbot yang online untuk resolve <code>@username</code>. Gunakan <code>user_id</code> angka atau login minimal 1 userbot dulu.".to_string(),
+            );
+        };
+
+        match client.resolve_username(clean).await {
+            Ok(Some(grammers_client::peer::Peer::User(u))) => {
+                let uid = u.id().bare_id_unchecked();
+                let name = u.full_name();
+                Ok((uid, if name.is_empty() { format!("@{clean}") } else { name }))
+            }
+            Ok(Some(_)) => Err(format!("<code>@{clean}</code> bukan akun user (grup/channel).")),
+            Ok(None) => Err(format!("Username <code>@{clean}</code> tidak ditemukan di Telegram.")),
+            Err(e) => Err(format!(
+                "Gagal resolve <code>@{clean}</code>: <code>{}</code>",
+                crate::plugins::escape_html(&e.to_string())
+            )),
+        }
+    }
+
     pub fn client_cancel_token(&self, user_id: i64) -> Option<CancellationToken> {
         self.clients.get(&user_id).map(|c| c.cancel.clone())
     }

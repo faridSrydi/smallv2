@@ -16,7 +16,7 @@ use tracing::{info, warn};
 
 pub use lock::InstanceLock;
 pub use models::*;
-pub use plugins_db::AfkState;
+pub use plugins_db::{AfkState, NoteEntry};
 
 /// Shared database handle mapping cleanly onto the 6 existing MongoDB logical databases
 /// (`client`, `expired`, `utils`, `bot`, `ubot`, `topcmdbot`) plus optional Redis cache.

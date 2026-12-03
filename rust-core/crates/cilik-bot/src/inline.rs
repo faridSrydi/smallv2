@@ -1,4 +1,5 @@
 use crate::help_menu::{build_v1_help_page, format_human_uptime};
+use crate::notes_ui::MARKDOWN_GUIDE_HTML;
 use crate::polling::EditTarget;
 use crate::BotManager;
 use chrono_tz::Asia::Jakarta;
@@ -17,6 +18,10 @@ impl BotManager {
         let iq_id = iq.get("id").and_then(|v| v.as_str()).unwrap_or("");
         let query = iq.get("query").and_then(|v| v.as_str()).unwrap_or("").trim();
         let from_id = iq.pointer("/from/id").and_then(|v| v.as_i64()).unwrap_or(0);
+        let from_name = iq
+            .pointer("/from/first_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("User");
         if iq_id.is_empty() {
             return;
         }
@@ -299,28 +304,36 @@ impl BotManager {
                     ]]
                 })),
             )]
+        } else if let Some(rest) = query.strip_prefix("notes_buttonsample ") {
+            self.build_inline_note_result(from_id, from_name, rest).await
         } else if query.eq_ignore_ascii_case("setting_ubotmu") {
             let (html, markup) = self.build_settings_panel(from_id).await;
             vec![article_result(
                 "setting_0",
                 "⚙️ Pengaturan Userbot",
-                "Atur PM Permit, Logs, dan LogDel",
+                "Atur Notes, Prefix, PM Permit, dan Logger",
                 &html,
                 Some(markup),
             )]
         } else if query.starts_with("markdown_help") {
+            let close_suffix = query
+                .strip_prefix("markdown_help")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| from_id.to_string());
+            let markup = json!({
+                "inline_keyboard": [
+                    [{"text": "👤 User Formatting", "callback_data": format!("mrkdwn_user {close_suffix}")}],
+                    [{"text": "Close", "callback_data": format!("close {close_suffix}")}]
+                ]
+            });
             vec![article_result(
                 "md_0",
-                "📝 Panduan Format Markdown & HTML",
-                "Cara memformat Notes & Filter",
-                "<b>📝 Panduan Format Pesan</b>\n\n\
-                 • <b>Tebal:</b> <code>&lt;b&gt;teks&lt;/b&gt;</code>\n\
-                 • <i>Miring:</i> <code>&lt;i&gt;teks&lt;/i&gt;</code>\n\
-                 • <code>Monospace:</code> <code>&lt;code&gt;teks&lt;/code&gt;</code>\n\
-                 • <u>Garis bawah:</u> <code>&lt;u&gt;teks&lt;/u&gt;</code>\n\
-                 • <s>Coret:</s> <code>&lt;s&gt;teks&lt;/s&gt;</code>\n\
-                 • <a href=\"https://t.me/ciliksmallbot\">Tautan:</a> <code>&lt;a href=\"url\"&gt;teks&lt;/a&gt;</code>",
-                None,
+                "📝 Panduan Format Markdown & Tombol",
+                "Cara memformat Notes, Tombol URL & Callback",
+                MARKDOWN_GUIDE_HTML,
+                Some(markup),
             )]
         } else if query.starts_with("pdftoimg") {
             let bot_uname = &self.config.username_bot;
@@ -509,11 +522,13 @@ impl BotManager {
         let pm = self.clients.hot_cache().is_pmpermit_enabled(owner_uid);
         let (logs, spy) = self.clients.hot_cache().logs_and_spy_flags(owner_uid);
         let badge = |b: bool| if b { "✅ ON" } else { "❌ OFF" };
+        let bot_uname = self.config.username_bot.trim().trim_start_matches('@');
         let html = format!(
             "⚙️ <b>Pengaturan Cepat Userbot</b>\n\n\
              • <b>PM Permit:</b> {}\n\
              • <b>TagMention Logs:</b> {}\n\
-             • <b>LogDel / TTL Spy:</b> {}",
+             • <b>LogDel / TTL Spy:</b> {}\n\n\
+             💡 <i>Untuk mengatur <b>Notes (Tombol/Media)</b> &amp; <b>Prefix</b>, tekan tombol <b>Go Setting</b> di bawah.</i>",
             badge(pm),
             badge(logs),
             badge(spy)
@@ -522,7 +537,8 @@ impl BotManager {
             "inline_keyboard": [
                 [{"text": format!("🛡️ PM Permit: {}", badge(pm)), "callback_data": format!("setting:pm:{owner_uid}")}],
                 [{"text": format!("🔔 Logs Mention: {}", badge(logs)), "callback_data": format!("setting:logs:{owner_uid}")}],
-                [{"text": format!("🕵️ LogDel Spy: {}", badge(spy)), "callback_data": format!("setting:spy:{owner_uid}")}]
+                [{"text": format!("🕵️ LogDel Spy: {}", badge(spy)), "callback_data": format!("setting:spy:{owner_uid}")}],
+                [{"text": "▶️ Go Setting (Notes & Prefix)", "url": format!("https://t.me/{bot_uname}?start=setting_my_ubot")}]
             ]
         });
         (html, markup)

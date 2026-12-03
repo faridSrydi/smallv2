@@ -1,5 +1,6 @@
 pub mod help_menu;
 pub mod inline;
+pub mod notes_ui;
 pub mod pdf_tools;
 pub mod polling;
 
@@ -53,6 +54,7 @@ pub struct BotManager {
     pub(crate) pdf_collectors: Arc<DashMap<i64, (Vec<Vec<u8>>, usize, Instant)>>,
     pub(crate) calc_buffers: Arc<DashMap<String, (String, Instant)>>,
     pub(crate) font_texts: Arc<DashMap<i64, (String, Instant)>>,
+    pub(crate) note_editor_states: Arc<DashMap<i64, (notes_ui::NoteEditorState, Instant)>>,
 }
 
 impl BotManager {
@@ -72,6 +74,7 @@ impl BotManager {
             pdf_collectors: Arc::new(DashMap::new()),
             calc_buffers: Arc::new(DashMap::new()),
             font_texts: Arc::new(DashMap::new()),
+            note_editor_states: Arc::new(DashMap::new()),
         })
     }
 
@@ -303,6 +306,8 @@ impl BotManager {
             .retain(|_, (_, ts)| now.duration_since(*ts) < Duration::from_secs(1800));
         self.font_texts
             .retain(|_, (_, ts)| now.duration_since(*ts) < Duration::from_secs(1800));
+        self.note_editor_states
+            .retain(|_, (_, ts)| now.duration_since(*ts) < Duration::from_secs(600));
     }
 
     async fn check_revoked_once(&self) -> Result<()> {

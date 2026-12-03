@@ -122,6 +122,11 @@ impl BotManager {
             .unwrap_or("User");
         let username = msg.pointer("/from/username").and_then(|v| v.as_str());
 
+        // Handle interactive Bot PM Note/Prefix editor sessions (supports text + photo/video/document/GIF/sticker!)
+        if chat_type == "private" && self.handle_note_editor_message(msg, chat_id, user_id).await {
+            return;
+        }
+
         // Collect photos if user is currently in `/imgtopdf` session (capped at 30 photos / 40 MiB)
         if chat_type == "private" && self.pdf_collectors.contains_key(&user_id) {
             if let Some(photos) = msg.get("photo").and_then(|v| v.as_array()) {
@@ -184,10 +189,18 @@ impl BotManager {
 
         match cmd.as_str() {
             "start" if chat_type == "private" => {
-                // Deep-link handlers: `/start control` or `/start secret_<sender>_<recipient>`
+                // Deep-link handlers: `/start control`, `/start setting_my_ubot`, `/start secret_<sender>_<recipient>`
                 if let Some(param) = parts.get(1) {
                     if *param == "control" {
                         self.send_control_panel(chat_id, user_id).await;
+                        return;
+                    }
+                    if *param == "setting_my_ubot" {
+                        self.show_setting_ubot(user_id, None, chat_id).await;
+                        return;
+                    }
+                    if *param == "notes" {
+                        self.show_notes_manager(user_id, 0, None, chat_id).await;
                         return;
                     }
                     if *param == "imgtopdf" {
@@ -278,6 +291,24 @@ impl BotManager {
                 }
             }
 
+            "setting" | "settings" => {
+                if chat_type == "private" {
+                    self.show_setting_ubot(user_id, None, chat_id).await;
+                } else {
+                    let bot_uname = self.config.username_bot.trim().trim_start_matches('@');
+                    let markup = json!({
+                        "inline_keyboard": [[{"text": "⚙️ Buka Setting Ubot", "url": format!("https://t.me/{bot_uname}?start=setting_my_ubot")}]]
+                    });
+                    let _ = self
+                        .send_html_with_markup(chat_id, "⚙️ <b>Setting Userbot</b>", Some(markup))
+                        .await;
+                }
+            }
+
+            "notes" if chat_type == "private" => {
+                self.show_notes_manager(user_id, 0, None, chat_id).await;
+            }
+
             "buatbot" if chat_type == "private" => {
                 if !self.config.is_admin(user_id) {
                     let prem = self.db.get_prem().await.unwrap_or_default();
@@ -321,22 +352,36 @@ impl BotManager {
             }
 
             "small" | "smallpro" => {
-                if parts.len() < 3 {
+                if !self.config.is_seller_group(chat_id) && !self.config.is_admin(user_id) {
                     let _ = self
-                        .send_html(
-                            chat_id,
-                            &format!("Usage: <code>/{cmd} &lt;user_id&gt; &lt;1-12 bulan&gt;</code>"),
-                        )
+                        .send_html(chat_id, "❌ Perintah seller hanya dapat digunakan di grup seller resmi.")
                         .await;
                     return;
                 }
-                let Ok(target_uid) = parts[1].parse::<i64>() else {
+                // Support: `/small <@username|user_id> <1-12>` OR reply to user with `/small <1-12>`
+                let (target_res, months_arg) = if parts.len() == 2 && msg.pointer("/reply_to_message/from/id").is_some() {
+                    (self.resolve_target_user(msg, None).await, parts.get(1).copied())
+                } else if parts.len() >= 3 {
+                    (self.resolve_target_user(msg, Some(parts[1])).await, parts.get(2).copied())
+                } else {
                     let _ = self
-                        .send_html(chat_id, "❌ Berikan <code>user_id</code> berupa angka.")
+                        .send_html(
+                            chat_id,
+                            &format!(
+                                "Usage: <code>/{cmd} &lt;@username|user_id&gt; &lt;1-12 bulan&gt;</code>\nAtau balas pesan user dengan <code>/{cmd} &lt;1-12&gt;</code>."
+                            ),
+                        )
                         .await;
                     return;
                 };
-                let Ok(months) = parts[2].parse::<i64>() else {
+                let (target_uid, target_label) = match target_res {
+                    Ok(v) => v,
+                    Err(err_html) => {
+                        let _ = self.send_html(chat_id, &format!("❌ {err_html}")).await;
+                        return;
+                    }
+                };
+                let Some(months) = months_arg.and_then(|s| s.parse::<i64>().ok()) else {
                     let _ = self
                         .send_html(chat_id, "❌ Durasi paket harus angka 1–12 bulan.")
                         .await;
@@ -348,10 +393,24 @@ impl BotManager {
                     .await
                 {
                     Ok(reply) => {
-                        let _ = self.send_html(chat_id, &reply).await;
+                        let user_line = target_label
+                            .as_deref()
+                            .map(|n| format!("\nUser: <b>{}</b>", escape_html(n)))
+                            .unwrap_or_default();
+                        let full_reply = format!("{reply}{user_line}");
+                        let markup = json!({
+                            "inline_keyboard": [[{
+                                "text": "👤 User",
+                                "url": format!("tg://openmessage?user_id={target_uid}")
+                            }]]
+                        });
+                        let _ = self
+                            .send_html_with_markup(chat_id, &full_reply, Some(markup))
+                            .await;
                         if self.config.logs_database_ubot != 0 {
+                            let safe_seller = escape_html(first_name);
                             let log_msg = format!(
-                                "<b>{}</b>\nSeller: <code>{user_id}</code> ({first_name})\nTarget: <code>{target_uid}</code>\nDurasi: <code>{months} bulan</code>",
+                                "<b>{}</b>\nSeller: <code>{user_id}</code> ({safe_seller})\nTarget: <code>{target_uid}</code>{user_line}\nDurasi: <code>{months} bulan</code>",
                                 cmd.to_uppercase()
                             );
                             let _ = self.send_html(self.config.logs_database_ubot, &log_msg).await;
@@ -367,9 +426,17 @@ impl BotManager {
                 if !self.config.is_seller_group(chat_id) && !self.config.is_admin(user_id) {
                     return;
                 }
-                let Some(target_uid) = parts.get(1).and_then(|s| s.parse::<i64>().ok()) else {
-                    let _ = self.send_html(chat_id, "Usage: <code>/upgradepro &lt;user_id&gt;</code>").await;
-                    return;
+                let (target_uid, target_label) = match self.resolve_target_user(msg, parts.get(1).copied()).await {
+                    Ok(v) => v,
+                    Err(err_html) => {
+                        let _ = self
+                            .send_html(
+                                chat_id,
+                                &format!("Usage: <code>/upgradepro &lt;@username|user_id&gt;</code>\n\n❌ {err_html}"),
+                            )
+                            .await;
+                        return;
+                    }
                 };
                 let cur_plan = self.db.get_plan(target_uid).await.unwrap_or_default();
                 if cur_plan.eq_ignore_ascii_case("smallpro") {
@@ -382,8 +449,12 @@ impl BotManager {
                     self.clients
                         .hot_cache()
                         .set_plan(target_uid, "smallpro".to_string());
+                    let extra = target_label
+                        .as_deref()
+                        .map(|n| format!(" ({})", escape_html(n)))
+                        .unwrap_or_default();
                     let _ = self
-                        .send_html(chat_id, &format!("✅ <b>Done Upgrade!</b>\nUser ID: <code>{target_uid}</code> → <b>Smallpro</b>"))
+                        .send_html(chat_id, &format!("✅ <b>Done Upgrade!</b>\nUser ID: <code>{target_uid}</code>{extra} → <b>Smallpro</b>"))
                         .await;
                 }
             }
@@ -392,9 +463,17 @@ impl BotManager {
                 if !self.config.is_seller_group(chat_id) && !self.config.is_admin(user_id) {
                     return;
                 }
-                let Some(target_uid) = parts.get(1).and_then(|s| s.parse::<i64>().ok()) else {
-                    let _ = self.send_html(chat_id, "Usage: <code>/onsmall &lt;user_id&gt;</code>").await;
-                    return;
+                let (target_uid, target_label) = match self.resolve_target_user(msg, parts.get(1).copied()).await {
+                    Ok(v) => v,
+                    Err(err_html) => {
+                        let _ = self
+                            .send_html(
+                                chat_id,
+                                &format!("Usage: <code>/onsmall &lt;@username|user_id&gt;</code>\n\n❌ {err_html}"),
+                            )
+                            .await;
+                        return;
+                    }
                 };
                 let exp = self.db.get_date_end(target_uid).await.ok().flatten();
                 if is_subscription_expired(exp, Utc::now()) {
@@ -404,8 +483,12 @@ impl BotManager {
                     return;
                 }
                 let _ = self.db.add_prem(target_uid).await;
+                let extra = target_label
+                    .as_deref()
+                    .map(|n| format!(" ({})", escape_html(n)))
+                    .unwrap_or_default();
                 let _ = self
-                    .send_html(chat_id, &format!("✅ <b>Done Onsmall!</b>\nAkses /buatbot dibuka kembali untuk <code>{target_uid}</code>."))
+                    .send_html(chat_id, &format!("✅ <b>Done Onsmall!</b>\nAkses /buatbot dibuka kembali untuk <code>{target_uid}</code>{extra}."))
                     .await;
             }
 
@@ -413,9 +496,17 @@ impl BotManager {
                 if !self.config.is_seller_group(chat_id) && !self.config.is_admin(user_id) {
                     return;
                 }
-                let Some(target_uid) = parts.get(1).and_then(|s| s.parse::<i64>().ok()) else {
-                    let _ = self.send_html(chat_id, "Usage: <code>/ceksmall &lt;user_id&gt;</code>").await;
-                    return;
+                let (target_uid, target_label) = match self.resolve_target_user(msg, parts.get(1).copied()).await {
+                    Ok(v) => v,
+                    Err(err_html) => {
+                        let _ = self
+                            .send_html(
+                                chat_id,
+                                &format!("Usage: <code>/ceksmall &lt;@username|user_id&gt;</code>\n\n❌ {err_html}"),
+                            )
+                            .await;
+                        return;
+                    }
                 };
                 let status = if self.clients.is_online(target_uid) {
                     "Running ✅"
@@ -438,13 +529,19 @@ impl BotManager {
                     .map(|d| d.with_timezone(&Jakarta).format("%d-%B-%Y %H:%M WIB").to_string())
                     .unwrap_or_else(|| "Null".into());
 
+                let name_line = target_label
+                    .as_deref()
+                    .map(|n| format!("\n• <b>Nama:</b> {}", escape_html(n)))
+                    .unwrap_or_default();
                 let info_html = format!(
                     "<b>📋 Information User</b>\n\n\
                      • <b>Status:</b> <code>{status}</code>\n\
-                     • <b>Plan:</b> <b><i>{plan}</i></b>\n\
-                     • <b>ID:</b> <code>{target_uid}</code>\n\
-                     • <b>Prefix:</b> <code>{prefs}</code>\n\
-                     • <b>Expired:</b> <code>{exp}</code>"
+                     • <b>Plan:</b> <b><i>{}</i></b>\n\
+                     • <b>ID:</b> <code>{target_uid}</code>{name_line}\n\
+                     • <b>Prefix:</b> <code>{}</code>\n\
+                     • <b>Expired:</b> <code>{exp}</code>",
+                    escape_html(&plan),
+                    escape_html(&prefs),
                 );
                 let _ = self.send_html(chat_id, &info_html).await;
             }
@@ -454,14 +551,17 @@ impl BotManager {
                     let _ = self
                         .send_html(
                             chat_id,
-                            "Usage: <code>/set &lt;user_id&gt; &lt;hari|now&gt;</code>",
+                            "Usage: <code>/set &lt;@username|user_id&gt; &lt;hari|now&gt;</code>",
                         )
                         .await;
                     return;
                 }
-                let Ok(target_uid) = parts[1].parse::<i64>() else {
-                    let _ = self.send_html(chat_id, "❌ user_id harus angka.").await;
-                    return;
+                let (target_uid, _) = match self.resolve_target_user(msg, Some(parts[1])).await {
+                    Ok(v) => v,
+                    Err(err_html) => {
+                        let _ = self.send_html(chat_id, &format!("❌ {err_html}")).await;
+                        return;
+                    }
                 };
                 let days_or_now = parts.get(2).copied().unwrap_or("now");
                 match self
@@ -507,9 +607,17 @@ impl BotManager {
                 if !self.config.is_admin(user_id) {
                     return;
                 }
-                let Some(target_uid) = parts.get(1).and_then(|s| s.parse::<i64>().ok()) else {
-                    let _ = self.send_html(chat_id, "Usage: <code>/delubot &lt;user_id&gt;</code>").await;
-                    return;
+                let (target_uid, _) = match self.resolve_target_user(msg, parts.get(1).copied()).await {
+                    Ok(v) => v,
+                    Err(err_html) => {
+                        let _ = self
+                            .send_html(
+                                chat_id,
+                                &format!("Usage: <code>/delubot &lt;@username|user_id&gt;</code>\n\n❌ {err_html}"),
+                            )
+                            .await;
+                        return;
+                    }
                 };
                 self.clients.hot_remove_client(target_uid).await;
                 let _ = self.db.remove_ubot(target_uid).await;
@@ -697,7 +805,11 @@ impl BotManager {
         let status = if online { "🟢 Online" } else { "🔴 Offline" };
         let markup = json!({
             "inline_keyboard": [
-                [{"text": "🔄 Restart Ubot (Instan)", "callback_data": "restart_client"}]
+                [{"text": "🔄 Restart Ubot (Instan)", "callback_data": "restart_client"}],
+                [
+                    {"text": "⚙️ Setting Ubot", "callback_data": "setting_ubot"},
+                    {"text": "📝 Setting Notes", "callback_data": "notes_set"}
+                ]
             ]
         });
         let _ = self
@@ -717,6 +829,10 @@ impl BotManager {
             .pointer("/from/first_name")
             .and_then(|v| v.as_str())
             .unwrap_or("Player");
+        let actor_uname = cb
+            .pointer("/from/username")
+            .and_then(|v| v.as_str())
+            .unwrap_or("-");
         let chat_id = cb
             .pointer("/message/chat/id")
             .and_then(|v| v.as_i64())
@@ -946,6 +1062,23 @@ impl BotManager {
             }
         }
 
+        // 4b. Bot PM Settings (`setting_ubot`), Interactive Notes Manager (`notes_set`, etc.),
+        // Live Callback Note Switching (`call_notes_sample`), & Markdown Help Toggle (`mrkdwn_user`/`mrkdwn_back`)
+        if self
+            .handle_notes_and_settings_callback(
+                cb_id,
+                data,
+                actor_id,
+                actor_name,
+                actor_uname,
+                chat_id,
+                &target,
+            )
+            .await
+        {
+            return;
+        }
+
         // 5. v1-Parity Help Pagination, Sub-menus, Ignore & Close buttons!
         if data == "ignore" {
             self.answer_callback(cb_id, "📍 Posisi menu", false).await;
@@ -1165,6 +1298,31 @@ impl BotManager {
                            Ditenagai mesin <b>Rust Core (Single-Process)</b> + <b>Isolated Voice Sidecar</b> untuk performa super ringan, anti-stuck <code>.copy</code>, dan login bebas gagal OTP via <b>QR Code</b>.";
                 let _ = self.send_html(chat_id, msg).await;
             }
+            "start_home" if chat_id != 0 => {
+                let web_url = self.active_webapp_url().await;
+                let markup = json!({
+                    "inline_keyboard": [
+                        [{"text": "🚀 Buat Userbot (QR / OTP)", "web_app": {"url": format!("{web_url}/webapp")}}],
+                        [{"text": "🌟 Beli Userbot", "callback_data": "start_payment"}],
+                        [
+                            {"text": "🤖 About", "callback_data": "about_start"},
+                            {"text": "👤 Profile", "callback_data": "saya_start"}
+                        ],
+                        [
+                            {"text": "🔔 Channel", "url": "https://t.me/ciliksmallbot"},
+                            {"text": "📮 Support", "url": "https://t.me/csbsupport"}
+                        ],
+                        [{"text": "❓ Tutorial", "callback_data": "tutorial"}]
+                    ]
+                });
+                let safe_name = escape_html(actor_name);
+                let html = format!(
+                    "👋🏻 Halo <b>{safe_name}</b>!\n\n\
+                     Selamat datang di <b>Cilik SmallUbot v2 (Rust Engine)</b>.\n\
+                     Tekan tombol <b>Buat Userbot</b> di bawah untuk login cepat via <b>QR Code</b> atau <b>Nomor HP / Email OTP</b>."
+                );
+                self.edit_target_html(&target, &html, Some(markup)).await;
+            }
             "saya_start" if chat_id != 0 => {
                 let plan = self.db.get_plan(actor_id).await.unwrap_or_else(|_| "Belum Aktif".into());
                 let exp = self
@@ -1176,14 +1334,27 @@ impl BotManager {
                     .map(|d| d.with_timezone(&Jakarta).format("%d-%B-%Y WIB").to_string())
                     .unwrap_or_else(|| "-".into());
                 let online = if self.clients.is_online(actor_id) { "Online 🟢" } else { "Offline 🔴" };
-                let _ = self
-                    .send_html(
-                        chat_id,
-                        &format!(
-                            "👤 <b>Profil Anda</b>\n\n• <b>ID:</b> <code>{actor_id}</code>\n• <b>Status:</b> {online}\n• <b>Plan:</b> <code>{plan}</code>\n• <b>Expired:</b> <code>{exp}</code>"
-                        ),
-                    )
-                    .await;
+                let markup = json!({
+                    "inline_keyboard": [
+                        [
+                            {"text": "⚙️ Setting Ubot", "callback_data": "setting_ubot"},
+                            {"text": "📝 Setting Notes", "callback_data": "notes_set"}
+                        ],
+                        [
+                            {"text": "🔄 Restart Ubot", "callback_data": "restart_client"},
+                            {"text": "🔙 Kembali", "callback_data": "start_home"}
+                        ]
+                    ]
+                });
+                let profile_html = format!(
+                    "👤 <b>Profil Anda</b>\n\n\
+                     • <b>ID:</b> <code>{actor_id}</code>\n\
+                     • <b>Status:</b> {online}\n\
+                     • <b>Plan:</b> <code>{}</code>\n\
+                     • <b>Expired:</b> <code>{exp}</code>",
+                    escape_html(&plan)
+                );
+                self.edit_target_html(&target, &profile_html, Some(markup)).await;
             }
             "tutorial" if chat_id != 0 => {
                 let _ = self
@@ -1386,6 +1557,51 @@ impl BotManager {
             }
         }
         Ok(())
+    }
+
+    /// Resolve a target user from numeric `user_id`, Telegram `text_mention`, `@username` / `t.me/username`
+    /// (via an online MTProto client), or `reply_to_message.from`.
+    async fn resolve_target_user(
+        &self,
+        msg: &Value,
+        arg: Option<&str>,
+    ) -> std::result::Result<(i64, Option<String>), String> {
+        if let Some(raw) = arg {
+            let trimmed = raw.trim();
+            if let Ok(uid) = trimmed.parse::<i64>() {
+                if uid > 0 {
+                    return Ok((uid, None));
+                }
+            }
+            if let Some(entities) = msg.get("entities").and_then(|v| v.as_array()) {
+                for ent in entities {
+                    if ent.get("type").and_then(|v| v.as_str()) == Some("text_mention") {
+                        if let Some(uid) = ent.pointer("/user/id").and_then(|v| v.as_i64()) {
+                            let name = ent
+                                .pointer("/user/first_name")
+                                .and_then(|v| v.as_str())
+                                .map(String::from);
+                            return Ok((uid, name));
+                        }
+                    }
+                }
+            }
+            return self
+                .clients
+                .resolve_username_user(trimmed)
+                .await
+                .map(|(uid, name)| (uid, Some(name)));
+        }
+
+        if let Some(uid) = msg.pointer("/reply_to_message/from/id").and_then(|v| v.as_i64()) {
+            let name = msg
+                .pointer("/reply_to_message/from/first_name")
+                .and_then(|v| v.as_str())
+                .map(String::from);
+            return Ok((uid, name));
+        }
+
+        Err("Berikan <code>@username</code>, <code>user_id</code>, atau balas pesan user.".to_string())
     }
 
     async fn active_webapp_url(&self) -> String {
