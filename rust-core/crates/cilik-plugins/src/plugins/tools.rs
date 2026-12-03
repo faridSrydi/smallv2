@@ -426,33 +426,43 @@ pub async fn cmd_help(ctx: &CommandContext<'_>) {
 
 pub async fn cmd_prefix(ctx: &CommandContext<'_>) {
     if ctx.cmd.args.is_empty() {
-        let cur = escape_html(&ctx.mgr.get_prefixes(ctx.user_id).join(" "));
-        ctx.reply_html(format!("⚙️ Prefix aktif: <code>{cur}</code>")).await;
+        let cur = escape_html(&crate::command::format_prefixes_display(
+            &ctx.mgr.get_prefixes(ctx.user_id),
+        ));
+        ctx.reply_html(format!(
+            "⚙️ Prefix aktif: <code>{cur}</code>\n\
+             💡 Contoh ubah: <code>.setprefix . - ! ^</code> atau <code>.setprefix none</code> (tanpa prefix)."
+        ))
+        .await;
         return;
     }
-    if ctx.cmd.args.len() > 5 {
-        ctx.reply_html("⚠️ Maksimal 5 prefix sekaligus.").await;
-        return;
-    }
-    for p in &ctx.cmd.args {
-        let char_count = p.chars().count();
-        if char_count == 0 || char_count > 2 || p.chars().all(|c| c.is_alphanumeric()) {
-            ctx.reply_html(
-                "⚠️ Setiap prefix harus berupa 1–2 karakter simbol (contoh: <code>. - ! ^ /</code>), bukan huruf/angka biasa.",
-            )
-            .await;
+    let refs: Vec<&str> = ctx.cmd.args.iter().map(String::as_str).collect();
+    let new_prefs = match crate::command::parse_and_validate_prefixes(&refs) {
+        Ok(p) => p,
+        Err(msg) => {
+            ctx.reply_html(format!("⚠️ {msg}")).await;
             return;
         }
-    }
-    let new_prefs = ctx.cmd.args.clone();
+    };
     match ctx.mgr.db().set_prefixes(ctx.user_id, &new_prefs).await {
         Ok(_) => {
             ctx.mgr.set_prefixes_cache(ctx.user_id, new_prefs.clone());
-            let joined = escape_html(&new_prefs.join(" "));
-            ctx.reply_html(format!("✅ Prefix diperbarui: <code>{joined}</code>"))
+            let display = escape_html(&crate::command::format_prefixes_display(&new_prefs));
+            let hint = if new_prefs.iter().any(|p| p.is_empty()) {
+                "\n💡 <i>Mode non-prefix aktif — kamu bisa ketik perintah langsung (contoh: <code>ping</code>, <code>help</code>, <code>setprefix .</code>).</i>"
+            } else {
+                ""
+            };
+            ctx.reply_html(format!("✅ Prefix diperbarui: <code>{display}</code>{hint}"))
                 .await;
         }
-        Err(e) => ctx.reply_html(format!("❌ Gagal simpan prefix: <code>{}</code>", escape_html(&e.to_string()))).await,
+        Err(e) => {
+            ctx.reply_html(format!(
+                "❌ Gagal simpan prefix: <code>{}</code>",
+                escape_html(&e.to_string())
+            ))
+            .await
+        }
     }
 }
 

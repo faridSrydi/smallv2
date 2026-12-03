@@ -55,6 +55,8 @@ pub struct BotManager {
     pub(crate) calc_buffers: Arc<DashMap<String, (String, Instant)>>,
     pub(crate) font_texts: Arc<DashMap<i64, (String, Instant)>>,
     pub(crate) note_editor_states: Arc<DashMap<i64, (notes_ui::NoteEditorState, Instant)>>,
+    /// Maps `(owner_uid, bare_chat_id) -> (orig_command_msg_id, ts)` so `Close` deletes original `.help`/`.alive` even after page switches!
+    pub(crate) last_inline_orig_msg: Arc<DashMap<(i64, i64), (i32, Instant)>>,
 }
 
 impl BotManager {
@@ -75,6 +77,7 @@ impl BotManager {
             calc_buffers: Arc::new(DashMap::new()),
             font_texts: Arc::new(DashMap::new()),
             note_editor_states: Arc::new(DashMap::new()),
+            last_inline_orig_msg: Arc::new(DashMap::new()),
         })
     }
 
@@ -308,6 +311,8 @@ impl BotManager {
             .retain(|_, (_, ts)| now.duration_since(*ts) < Duration::from_secs(1800));
         self.note_editor_states
             .retain(|_, (_, ts)| now.duration_since(*ts) < Duration::from_secs(600));
+        self.last_inline_orig_msg
+            .retain(|_, (_, ts)| now.duration_since(*ts) < Duration::from_secs(1800));
     }
 
     async fn check_revoked_once(&self) -> Result<()> {

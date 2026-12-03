@@ -459,12 +459,12 @@ pub const HELP_MODULES: &[HelpModule] = &[
     },
 ];
 
-/// Exact v1 header text: `<b>Small Modules</b>\n    <b>Prefixes:</b> <code>! . - ^</code>`
+/// Exact v1 header text: `<b>Small Modules</b>\n    <b>Prefixes:</b> <code>! . - ^</code>` (or `None` in non-prefix mode).
 pub fn build_help_top_text(prefixes: &[String]) -> String {
     let joined = if prefixes.is_empty() {
         "! . - ^".to_string()
     } else {
-        prefixes.join(" ")
+        cilik_plugins::command::format_prefixes_display(prefixes)
     };
     let escaped = cilik_plugins::plugins::escape_html(&joined);
     format!("<b>Small Modules</b>\n    <b>Prefixes:</b> <code>{escaped}</code>")

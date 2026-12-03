@@ -214,6 +214,8 @@ pub async fn send_inline_to_peer(
         resolved
     };
 
+    mgr.cache_inline_peer(owner_uid, peer_id_to_bot_api_id(dest.id), dest);
+
     let mut iter = client.inline_query(bot_ref, &safe_query).peer(dest);
     match iter.next().await {
         Ok(Some(result)) => result.send(dest).await.is_ok(),
@@ -235,10 +237,32 @@ pub fn peer_id_to_bot_api_id(pid: PeerId) -> i64 {
     }
 }
 
+/// Returns `true` if `name` (lowercase) is a registered userbot command.
+/// Used by non-prefix (`none`) mode so normal chat sentences never trigger command dispatch or `topcmd` writes.
+pub fn is_known_command(name: &str) -> bool {
+    matches!(
+        name,
+        "copy" | "copyme" | "mcopy" | "scopy" | "send" | "sendme" | "cancelcopy"
+        | "startvc" | "stopvc" | "vctitle" | "judulos" | "joinvc" | "naik" | "gbut" | "runyek" | "leavevc" | "turun" | "end"
+        | "gcast" | "gikes" | "cancelgcast" | "addbl" | "delbl" | "listbl"
+        | "del" | "purge" | "pin" | "unpin" | "kick" | "ban" | "unban" | "mute" | "unmute" | "zombies" | "join" | "leave" | "kickme"
+        | "afk" | "unafk" | "pmpermit" | "ok" | "approve" | "no" | "disapprove"
+        | "save" | "addnote" | "get" | "sget" | "notes" | "clear" | "delnote" | "delallnote" | "filter" | "filters" | "stop" | "addsudo" | "delsudo" | "listsudo"
+        | "ping" | "setemoji" | "alive" | "help" | "menu" | "prefix" | "setprefix" | "id" | "whois" | "info" | "tagall" | "canceltag" | "batal" | "spam" | "dspam" | "tr" | "translate" | "saran"
+        | "autoreact" | "delreact" | "listreact" | "lock" | "unlock" | "locks" | "staff" | "admins" | "invite" | "stats"
+        | "hitung" | "calc" | "calculator" | "kalkulator" | "font" | "qrgen" | "remind" | "reminder" | "remindme" | "reminderme" | "sremind" | "sreminder" | "sremindme" | "sreminderme" | "price" | "conv" | "convert" | "adzan" | "tgm" | "ai" | "ask" | "openai" | "limit" | "sg"
+        | "p" | "l" | "hai" | "hay" | "lipkol" | "love" | "lope" | "sayang" | "cinta" | "dino" | "heli" | "babi" | "santet" | "addanim" | "delanim" | "listanim"
+        | "dl" | "pic" | "vid" | "video" | "song" | "lagu" | "togif" | "tomp3" | "toaudio" | "toogg" | "tovoice" | "tosticker" | "toimg" | "toimage" | "mtoi" | "kang" | "tiny" | "mmf" | "stt" | "packinfo" | "q" | "carbon" | "rmbg" | "ocr" | "qrread" | "write" | "nulis" | "tulis" | "bon" | "nota" | "tolink" | "totext"
+        | "logs" | "logdel" | "setlogs" | "setting" | "mdhelp" | "markdownhelp" | "pdftoimg" | "imgtopdf" | "addpost" | "delpost" | "listpost" | "getpost" | "post" | "msg" | "asupan" | "ayang" | "ayang2" | "suit" | "uno" | "cilikai"
+    )
+}
+
 /// Main command dispatcher routing all Wave-1 & Wave-2 plugins.
 pub async fn dispatch_command(ctx: CommandContext<'_>) {
     let name = ctx.cmd.name.clone();
-    let _ = ctx.mgr.db().increment_top_cmd(&name).await;
+    if is_known_command(&name) {
+        let _ = ctx.mgr.db().increment_top_cmd(&name).await;
+    }
 
     match name.as_str() {
         // ==================== COPY & MEDIA STREAMING ====================

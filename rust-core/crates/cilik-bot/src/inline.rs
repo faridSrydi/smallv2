@@ -67,7 +67,10 @@ impl BotManager {
             help_art["thumbnail_url"] = json!(ROCKET_THUMB);
 
             vec![about_art, help_art]
-        } else if query.eq_ignore_ascii_case("help") || query.starts_with("user_help_command") {
+        } else if query.eq_ignore_ascii_case("help")
+            || query.eq_ignore_ascii_case("menu")
+            || query.starts_with("user_help_command")
+        {
             let parts: Vec<&str> = query.split_whitespace().collect();
             let target_uid = parts
                 .get(2)
@@ -75,6 +78,11 @@ impl BotManager {
                 .unwrap_or(from_id);
             let orig_msg_id = parts.get(1).and_then(|s| s.parse::<i32>().ok());
             let chat_id = parts.get(4).and_then(|s| s.parse::<i64>().ok());
+            if let (Some(mid), Some(cid)) = (orig_msg_id, chat_id) {
+                let bare_cid = cilik_plugins::manager::bare_id_from_chat_id(cid);
+                self.last_inline_orig_msg
+                    .insert((target_uid, bare_cid), (mid, Instant::now()));
+            }
             let close_cb = match (orig_msg_id, chat_id) {
                 (Some(mid), Some(cid)) => format!("close {target_uid} {mid} {cid}"),
                 _ => format!("close {target_uid}"),

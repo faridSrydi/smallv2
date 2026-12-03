@@ -75,6 +75,7 @@ pub struct ClientManager {
     hot_cache: ClientHotCache,
     guard: ResourceGuard,
     inline_bot_peers: Arc<DashMap<i64, PeerRef>>,
+    recent_inline_peers: Arc<DashMap<(i64, i64), (PeerRef, Instant)>>,
     tagall_tokens: Arc<DashMap<(i64, i64), CancellationToken>>,
     pm_warns: Arc<DashMap<(i64, i64), (u32, Instant)>>,
     passive_cooldowns: Arc<DashMap<(i64, i64, &'static str), Instant>>,
@@ -112,6 +113,7 @@ impl ClientManager {
             hot_cache: ClientHotCache::new(),
             guard,
             inline_bot_peers: Arc::new(DashMap::new()),
+            recent_inline_peers: Arc::new(DashMap::new()),
             tagall_tokens: Arc::new(DashMap::new()),
             pm_warns: Arc::new(DashMap::new()),
             passive_cooldowns: Arc::new(DashMap::new()),
@@ -129,23 +131,72 @@ impl ClientManager {
         self.started_at.elapsed().as_secs()
     }
 
+    /// Remember the destination `PeerRef` where an inline bot message was just sent so `Close` can delete it in O(1).
+    pub fn cache_inline_peer(&self, user_id: i64, chat_id: i64, peer: PeerRef) {
+        self.recent_inline_peers
+            .insert((user_id, chat_id), (peer, Instant::now()));
+    }
+
     /// Delete messages in a chat on behalf of an online userbot (replaces v1 Redis `cilik:delete_msg` for inline Close button).
-    pub async fn delete_messages_for_user(&self, user_id: i64, chat_id: i64, msg_ids: &[i32]) {
-        if msg_ids.is_empty() {
-            return;
+    /// Returns `true` if Telegram accepted the delete request.
+    pub async fn delete_messages_for_user(&self, user_id: i64, chat_id: i64, msg_ids: &[i32]) -> bool {
+        let valid_ids: Vec<i32> = msg_ids.iter().copied().filter(|&id| id > 0).collect();
+        if valid_ids.is_empty() {
+            return false;
         }
         let Some(client) = self.clients.get(&user_id).map(|c| c.client.clone()) else {
-            return;
+            return false;
         };
-        let mut dialogs = client.iter_dialogs();
-        while let Ok(Some(d)) = dialogs.next().await {
-            if crate::plugins::peer_id_to_bot_api_id(d.peer().id()) == chat_id {
-                if let Ok(Some(pref)) = d.peer().to_ref().await {
-                    let _ = client.delete_messages(pref, msg_ids).await;
-                }
-                return;
+
+        let target_bare = bare_id_from_chat_id(chat_id);
+
+        // 1. O(1) fast path: cached PeerRef from when the inline message was sent (exact for PM/Group/Supergroup/Channel!)
+        if let Some(pref) = self.recent_inline_peers.get(&(user_id, chat_id)).map(|e| e.0) {
+            if client.delete_messages(pref, &valid_ids).await.is_ok() {
+                return true;
             }
         }
+        // Also check cached PeerRef matching bare_id (handles `-bare` vs `-100bare` from unpacked inline_message_id)
+        if target_bare > 0 {
+            let matched_cached = self
+                .recent_inline_peers
+                .iter()
+                .find(|e| e.key().0 == user_id && bare_id_from_chat_id(e.key().1) == target_bare)
+                .map(|e| e.value().0);
+            if let Some(pref) = matched_cached {
+                if client.delete_messages(pref, &valid_ids).await.is_ok() {
+                    return true;
+                }
+            }
+        }
+
+        // 2. Private chat / Saved Messages fast path: Telegram `messages.deleteMessages(revoke=true)` deletes by ID directly!
+        if chat_id > 0 || chat_id == user_id {
+            if let Ok(me) = client.get_me().await {
+                if let Ok(Some(me_ref)) = me.to_ref().await {
+                    if client.delete_messages(me_ref, &valid_ids).await.is_ok() {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        // 3. Fallback: scan dialogs matching either exact Bot API ID or bare peer ID
+        let mut dialogs = client.iter_dialogs();
+        while let Ok(Some(d)) = dialogs.next().await {
+            let pid = d.peer().id();
+            let same_chat = crate::plugins::peer_id_to_bot_api_id(pid) == chat_id
+                || (target_bare > 0 && pid.bare_id_unchecked() == target_bare);
+            if same_chat {
+                if let Ok(Some(pref)) = d.peer().to_ref().await {
+                    if client.delete_messages(pref, &valid_ids).await.is_ok() {
+                        return true;
+                    }
+                }
+                break;
+            }
+        }
+        false
     }
 
     /// Resolve a Telegram `@username` (or `t.me/username`) to `(user_id, full_name)` via any online MTProto client.
@@ -242,6 +293,8 @@ impl ClientManager {
             .retain(|_, (_, ts)| now.duration_since(*ts) < Duration::from_secs(3600));
         self.passive_cooldowns
             .retain(|_, ts| now.duration_since(*ts) < Duration::from_secs(600));
+        self.recent_inline_peers
+            .retain(|_, (_, ts)| now.duration_since(*ts) < Duration::from_secs(1800));
     }
 
     pub fn hot_cache(&self) -> &ClientHotCache {
@@ -628,6 +681,7 @@ impl ClientManager {
             self.expiry_cache.remove(&user_id);
             self.hot_cache.remove_user(user_id);
             self.inline_bot_peers.remove(&user_id);
+            self.recent_inline_peers.retain(|k, _| k.0 != user_id);
             self.guard.cancel_gcast(user_id);
             let tag_keys: Vec<(i64, i64)> = self
                 .tagall_tokens
@@ -756,6 +810,49 @@ impl ClientManager {
     }
 }
 
+/// Extract bare positive peer ID from either Bot API signed ID (`-100123456`, `-12345`, `12345`)
+/// or MTProto inline_message_id signed peer ID (`-123456`, `12345`).
+pub fn bare_id_from_chat_id(chat_id: i64) -> i64 {
+    if chat_id < -1_000_000_000_000 {
+        -chat_id - 1_000_000_000_000
+    } else {
+        chat_id.abs()
+    }
+}
+
+/// Unpack a Telegram Bot API `inline_message_id` (URL-safe base64) into `(raw_chat_id, message_id)`.
+/// Supports BOTH:
+/// - 20-byte `InputBotInlineMessageID` (`<iiiq`: dc_id, msg_id, chat_id, access_hash — exact v1 `unpackInlineMessage`)
+/// - 24-byte `InputBotInlineMessageID64` (`<iqiq`: dc_id, owner_id/chat_id, msg_id, access_hash — modern 64-bit IDs)
+pub fn unpack_inline_message_id(inline_msg_id: &str) -> Option<(i64, i32)> {
+    use base64::Engine;
+    let trimmed = inline_msg_id.trim().trim_end_matches('=');
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(trimmed)
+        .ok()?;
+    match bytes.len() {
+        20 => {
+            let msg_id = i32::from_le_bytes(bytes[4..8].try_into().ok()?);
+            let chat_id = i32::from_le_bytes(bytes[8..12].try_into().ok()?) as i64;
+            if msg_id > 0 {
+                Some((chat_id, msg_id))
+            } else {
+                None
+            }
+        }
+        24 => {
+            let chat_id = i64::from_le_bytes(bytes[4..12].try_into().ok()?);
+            let msg_id = i32::from_le_bytes(bytes[12..16].try_into().ok()?);
+            if msg_id > 0 {
+                Some((chat_id, msg_id))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Detect fatal MTProto authorization errors indicating the user terminated/revoked the session.
 pub fn is_fatal_auth_error(err_msg: &str) -> bool {
     let upper = err_msg.to_ascii_uppercase();
@@ -805,5 +902,32 @@ mod tests {
         assert!(is_fatal_auth_error("SESSION_EXPIRED"));
         assert!(!is_fatal_auth_error("FLOOD_WAIT_30"));
         assert!(!is_fatal_auth_error("connection reset by peer"));
+    }
+
+    #[test]
+    fn unpacks_both_20_and_24_byte_telegram_inline_message_ids() {
+        use base64::Engine;
+
+        // 20-byte InputBotInlineMessageID: dc=5, msg_id=4321, chat_id=-123456789, access_hash=999
+        let mut raw20 = Vec::with_capacity(20);
+        raw20.extend_from_slice(&5_i32.to_le_bytes());
+        raw20.extend_from_slice(&4321_i32.to_le_bytes());
+        raw20.extend_from_slice(&(-123456789_i32).to_le_bytes());
+        raw20.extend_from_slice(&999_i64.to_le_bytes());
+        let enc20 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&raw20);
+        assert_eq!(unpack_inline_message_id(&enc20), Some((-123456789, 4321)));
+
+        // 24-byte InputBotInlineMessageID64: dc=5, owner_id=6123456789, msg_id=888, access_hash=777
+        let mut raw24 = Vec::with_capacity(24);
+        raw24.extend_from_slice(&5_i32.to_le_bytes());
+        raw24.extend_from_slice(&6123456789_i64.to_le_bytes());
+        raw24.extend_from_slice(&888_i32.to_le_bytes());
+        raw24.extend_from_slice(&777_i64.to_le_bytes());
+        let enc24 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&raw24);
+        assert_eq!(unpack_inline_message_id(&enc24), Some((6123456789, 888)));
+
+        assert_eq!(bare_id_from_chat_id(-1001234567890), 1234567890);
+        assert_eq!(bare_id_from_chat_id(-1234567890), 1234567890);
+        assert_eq!(bare_id_from_chat_id(555123), 555123);
     }
 }

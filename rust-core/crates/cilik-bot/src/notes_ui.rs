@@ -1,6 +1,7 @@
 use crate::polling::EditTarget;
 use crate::BotManager;
 use cilik_db::NoteEntry;
+use cilik_plugins::command::{format_prefixes_display, parse_and_validate_prefixes};
 use cilik_plugins::plugins::escape_html;
 use cilik_plugins::plugins::notes_filters::{
     apply_note_placeholders, build_note_inline_keyboard, extract_note_buttons, sanitize_note_key,
@@ -46,7 +47,7 @@ Gunakan variabel berikut di dalam isi note agar otomatis terisi saat note dipang
 impl BotManager {
     /// Render the main Bot PM `Setting Ubot` panel (`setting_ubot`).
     pub async fn show_setting_ubot(&self, user_id: i64, target: Option<&EditTarget>, chat_id: i64) {
-        let prefs = self.clients.get_prefixes(user_id).join(" ");
+        let prefs = format_prefixes_display(&self.clients.get_prefixes(user_id));
         let note_count = self.db.list_notes(user_id).await.map(|v| v.len()).unwrap_or(0);
         let pm = self.clients.hot_cache().is_pmpermit_enabled(user_id);
         let (logs, spy) = self.clients.hot_cache().logs_and_spy_flags(user_id);
@@ -665,28 +666,19 @@ impl BotManager {
 
             NoteEditorState::AwaitNewPrefix => {
                 let Some(raw) = text_opt else {
-                    let _ = self.send_html(chat_id, "⚠️ Kirim simbol prefix (contoh: <code>. - ! ^</code>).").await;
-                    return true;
-                };
-                let prefs: Vec<String> = raw.split_whitespace().map(String::from).collect();
-                if prefs.is_empty() || prefs.len() > 5 {
                     let _ = self
-                        .send_html(chat_id, "⚠️ Kirim 1 sampai 5 prefix dipisahkan spasi (contoh: <code>. - ! ^</code>).")
+                        .send_html(chat_id, "⚠️ Kirim simbol prefix (contoh: <code>. - ! ^</code> atau <code>none</code>).")
                         .await;
                     return true;
-                }
-                for p in &prefs {
-                    let cnt = p.chars().count();
-                    if cnt == 0 || cnt > 2 || p.chars().all(|c| c.is_alphanumeric()) {
-                        let _ = self
-                            .send_html(
-                                chat_id,
-                                "⚠️ Setiap prefix harus 1–2 karakter simbol (contoh: <code>. - ! ^ /</code>), bukan huruf/angka biasa.",
-                            )
-                            .await;
+                };
+                let tokens: Vec<&str> = raw.split_whitespace().collect();
+                let prefs = match parse_and_validate_prefixes(&tokens) {
+                    Ok(p) => p,
+                    Err(msg) => {
+                        let _ = self.send_html(chat_id, &format!("⚠️ {msg}")).await;
                         return true;
                     }
-                }
+                };
                 self.note_editor_states.remove(&user_id);
                 let _ = self.db.set_prefixes(user_id, &prefs).await;
                 self.clients.set_prefixes_cache(user_id, prefs.clone());
@@ -696,7 +688,10 @@ impl BotManager {
                 let _ = self
                     .send_html_with_markup(
                         chat_id,
-                        &format!("✅ Prefix diperbarui: <code>{}</code>", escape_html(&prefs.join(" "))),
+                        &format!(
+                            "✅ Prefix diperbarui: <code>{}</code>",
+                            escape_html(&format_prefixes_display(&prefs))
+                        ),
                         Some(markup),
                     )
                     .await;
@@ -768,21 +763,39 @@ impl BotManager {
                 self.show_setting_ubot(actor_id, Some(target), chat_id).await;
                 return true;
             }
-            "prefix_set" => {
-                let cur = self.clients.get_prefixes(actor_id).join(" ");
+            "prefix_set" | "prefix_set_none" | "prefix_reset_default" => {
+                if data == "prefix_set_none" {
+                    let prefs = vec![String::new()];
+                    let _ = self.db.set_prefixes(actor_id, &prefs).await;
+                    self.clients.set_prefixes_cache(actor_id, prefs);
+                    self.answer_callback(cb_id, "✅ Mode Non-Prefix (None) diaktifkan!", false)
+                        .await;
+                } else if data == "prefix_reset_default" {
+                    let prefs = vec![".".into(), "-".into(), "!".into(), "^".into()];
+                    let _ = self.db.set_prefixes(actor_id, &prefs).await;
+                    self.clients.set_prefixes_cache(actor_id, prefs);
+                    self.answer_callback(cb_id, "✅ Prefix direset ke . - ! ^", false).await;
+                } else {
+                    self.answer_callback(cb_id, "", false).await;
+                }
+                let cur = format_prefixes_display(&self.clients.get_prefixes(actor_id));
                 let html = format!(
                     "⌨️ <b>Setting Prefix</b>\n\n\
                      • <b>Prefix Aktif:</b> <code>{}</code>\n\n\
-                     Tekan <b>✏️ Ubah Prefix</b> untuk mengganti simbol prefix langsung dari sini (atau pakai <code>.prefix . - ! ^</code> di chat).",
+                     Tekan <b>✏️ Ubah Prefix</b> untuk mengganti simbol prefix (atau ketik <code>none</code> untuk tanpa prefix).\n\
+                     Atau lewat userbot: <code>.setprefix none</code> / <code>setprefix . - ! ^</code>.",
                     escape_html(&cur)
                 );
                 let markup = json!({
                     "inline_keyboard": [
                         [{"text": "✏️ Ubah Prefix", "callback_data": "prefix_edit"}],
+                        [
+                            {"text": "🚫 Non-Prefix (None)", "callback_data": "prefix_set_none"},
+                            {"text": "🔄 Reset (. - ! ^)", "callback_data": "prefix_reset_default"}
+                        ],
                         [{"text": "🔙 Kembali", "callback_data": "setting_ubot"}]
                     ]
                 });
-                self.answer_callback(cb_id, "", false).await;
                 self.edit_target_html(target, &html, Some(markup)).await;
                 return true;
             }
@@ -795,7 +808,7 @@ impl BotManager {
                 self.answer_callback(cb_id, "", false).await;
                 self.edit_target_html(
                     target,
-                    "⌨️ <b>Ubah Prefix</b>\n\nKirim simbol prefix baru dipisahkan spasi (maks 5, contoh: <code>. - ! ^</code>).\nKetik <code>/cancel</code> untuk batal.",
+                    "⌨️ <b>Ubah Prefix</b>\n\nKirim simbol prefix baru dipisahkan spasi (maks 5, contoh: <code>. - ! ^</code>) atau kirim <code>none</code> untuk tanpa prefix.\nKetik <code>/cancel</code> untuk batal.",
                     Some(markup),
                 )
                 .await;

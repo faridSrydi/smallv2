@@ -514,12 +514,13 @@ impl BotManager {
                     "Stopped ❌"
                 };
                 let plan = self.db.get_plan(target_uid).await.unwrap_or_else(|_| "small".into());
-                let prefs = self
-                    .db
-                    .get_prefixes(target_uid)
-                    .await
-                    .unwrap_or_else(|_| vec![".".into()])
-                    .join(" ");
+                let prefs = cilik_plugins::command::format_prefixes_display(
+                    &self
+                        .db
+                        .get_prefixes(target_uid)
+                        .await
+                        .unwrap_or_else(|_| vec![".".into()]),
+                );
                 let exp = self
                     .db
                     .get_date_end(target_uid)
@@ -656,7 +657,7 @@ impl BotManager {
                     .await;
             }
 
-            "help" => {
+            "help" | "menu" => {
                 let prefixes = self.clients.get_prefixes(user_id);
                 let (html, markup) = build_v1_help_page(0, &prefixes, &format!("close {user_id}"));
                 let _ = self.send_html_with_markup(chat_id, &html, Some(markup)).await;
@@ -1095,31 +1096,67 @@ impl BotManager {
             }
             self.answer_callback(cb_id, "", false).await;
 
-            // If triggered from an inline userbot `.help` / `.alive`, also delete original command message via userbot!
             let orig_msg_id = segs.get(1).and_then(|s| s.parse::<i32>().ok());
             let target_chat_id = segs.get(2).and_then(|s| s.parse::<i64>().ok());
-            if let (Some(mid), Some(cid)) = (orig_msg_id, target_chat_id) {
-                self.clients
-                    .delete_messages_for_user(owner_uid, cid, &[mid])
-                    .await;
-            }
 
             match &target {
                 EditTarget::Chat { chat_id: cid, message_id: mid } => {
-                    let deleted = self
+                    let _ = self
                         .http
                         .post(self.api_url("deleteMessage"))
                         .json(&json!({"chat_id": cid, "message_id": mid}))
                         .send()
-                        .await
-                        .map(|r| r.status().is_success())
-                        .unwrap_or(false);
-                    if !deleted {
-                        self.edit_target_html(&target, "Tutup", None).await;
-                    }
+                        .await;
                 }
-                EditTarget::Inline(_) => {
-                    self.edit_target_html(&target, "Tutup", None).await;
+                EditTarget::Inline(inline_id) => {
+                    // Unpack Telegram `inline_message_id` (20-byte & 24-byte MTProto formats) just like v1 `unpackInlineMessage`
+                    // so the userbot truly DELETES BOTH the inline `.help`/`.alive`/note message AND the original command message!
+                    let unpacked = cilik_plugins::manager::unpack_inline_message_id(inline_id);
+                    let decoded_chat = unpacked.map(|(c, _)| c);
+                    let inline_mid = unpacked.map(|(_, m)| m);
+
+                    let effective_chat = target_chat_id.or(decoded_chat).unwrap_or(owner_uid);
+                    let bare_chat = cilik_plugins::manager::bare_id_from_chat_id(effective_chat);
+                    let cached_orig = self
+                        .last_inline_orig_msg
+                        .remove(&(owner_uid, bare_chat))
+                        .map(|(_, (m, _))| m);
+
+                    let mut ids_to_delete: Vec<i32> = Vec::with_capacity(2);
+                    if let Some(m) = inline_mid.filter(|&id| id > 0) {
+                        ids_to_delete.push(m);
+                    }
+                    if let Some(m) = orig_msg_id.or(cached_orig).filter(|&id| id > 0) {
+                        if !ids_to_delete.contains(&m) {
+                            ids_to_delete.push(m);
+                        }
+                    }
+
+                    let mut deleted = false;
+                    if !ids_to_delete.is_empty() {
+                        deleted = self
+                            .clients
+                            .delete_messages_for_user(owner_uid, effective_chat, &ids_to_delete)
+                            .await;
+                        if !deleted {
+                            if let Some(dc) = decoded_chat {
+                                if dc != effective_chat {
+                                    deleted = self
+                                        .clients
+                                        .delete_messages_for_user(owner_uid, dc, &ids_to_delete)
+                                        .await;
+                                }
+                            }
+                        }
+                    }
+                    if !deleted {
+                        warn!(
+                            owner_uid,
+                            effective_chat,
+                            ?ids_to_delete,
+                            "Inline close could not delete message via userbot client"
+                        );
+                    }
                 }
             }
             return;
