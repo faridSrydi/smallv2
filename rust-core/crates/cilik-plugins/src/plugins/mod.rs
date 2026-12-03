@@ -301,8 +301,10 @@ pub async fn dispatch_command(ctx: CommandContext<'_>) {
 
         // ==================== CORE TOOLS & UTILITIES ====================
         "ping" => tools::cmd_ping(&ctx).await,
-        "help" => tools::cmd_help(&ctx).await,
-        "prefix" => tools::cmd_prefix(&ctx).await,
+        "setemoji" => tools::cmd_setemoji(&ctx).await,
+        "alive" => tools::cmd_alive(&ctx).await,
+        "help" | "menu" => tools::cmd_help(&ctx).await,
+        "prefix" | "setprefix" => tools::cmd_prefix(&ctx).await,
         "id" => tools::cmd_id(&ctx).await,
         "whois" | "info" => tools::cmd_whois(&ctx).await,
         "tagall" => tools::cmd_tagall(&ctx).await,

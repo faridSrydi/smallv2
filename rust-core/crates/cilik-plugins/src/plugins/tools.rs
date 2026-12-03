@@ -1,24 +1,341 @@
 use crate::plugins::{escape_html, parse_flood_wait_secs, CommandContext};
+use chrono_tz::Asia::Jakarta;
 use grammers_client::message::InputMessage;
 use grammers_client::peer::Peer;
 use grammers_session::types::PeerKind;
+use grammers_tl_types as tl;
+use rand::Rng;
 use std::time::{Duration, Instant};
 
-pub async fn cmd_ping(ctx: &CommandContext<'_>) {
-    let started = Instant::now();
-    let Ok(m) = ctx.msg.reply(InputMessage::new().html("🏓 <code>Ping...</code>")).await else {
-        return;
+const DEFAULT_EMOJI_PONG: &str = "<emoji id=5269563867305879894>🏓</emoji>";
+const DEFAULT_EMOJI_UPTIME: &str = "<emoji id=5316615057939897832>⏰</emoji>";
+const DEFAULT_EMOJI_MENTION: &str = "<emoji id=6226371543065167427>👑</emoji>";
+
+fn format_human_uptime(mut seconds: u64) -> String {
+    if seconds == 0 {
+        return "0s".to_string();
+    }
+    const UNITS: &[(&str, u64)] = &[
+        ("w", 60 * 60 * 24 * 7),
+        ("d", 60 * 60 * 24),
+        ("h", 60 * 60),
+        ("m", 60),
+        ("s", 1),
+    ];
+    let mut parts = Vec::new();
+    for (unit, div) in UNITS {
+        let amt = seconds / div;
+        seconds %= div;
+        if amt > 0 {
+            parts.push(format!("{amt}{unit}"));
+        }
+    }
+    parts.join(":")
+}
+
+/// Parse v1 stored emote format `<emoji id=5269563867305879894>🏓</emoji>` into `(fallback_emoji, Some(doc_id))`.
+fn parse_custom_emoji_tag(raw: &str, default_fallback: &str) -> (String, Option<i64>) {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("<emoji id=") {
+        if let Some((id_part, after_gt)) = rest.split_once('>') {
+            let clean_id = id_part.trim().trim_matches('"').trim_matches('\'');
+            let emoji_char = after_gt
+                .split("</emoji>")
+                .next()
+                .unwrap_or(default_fallback)
+                .trim();
+            if let Ok(doc_id) = clean_id.parse::<i64>() {
+                let fb = if emoji_char.is_empty() {
+                    default_fallback
+                } else {
+                    emoji_char
+                };
+                return (fb.to_string(), Some(doc_id));
+            }
+        }
+    }
+    if trimmed.is_empty() {
+        (default_fallback.to_string(), None)
+    } else {
+        (trimmed.to_string(), None)
+    }
+}
+
+/// Build v1-exact Telegram Premium `.ping` message with REAL `MessageEntityCustomEmoji` entities!
+fn build_premium_ping_message(
+    pong_raw: &str,
+    uptime_raw: &str,
+    mention_raw: &str,
+    delta_ping_str: &str,
+    uptime_str: &str,
+    owner_uid: i64,
+    owner_name: &str,
+) -> (String, Vec<tl::enums::MessageEntity>) {
+    let (e_pong, id_pong) = parse_custom_emoji_tag(pong_raw, "🏓");
+    let (e_up, id_up) = parse_custom_emoji_tag(uptime_raw, "⏰");
+    let (e_own, id_own) = parse_custom_emoji_tag(mention_raw, "👑");
+
+    let mut text = String::new();
+    let mut entities: Vec<tl::enums::MessageEntity> = Vec::new();
+    let mut utf16_len = 0i32;
+
+    let push = |buf: &mut String, off: &mut i32, s: &str| -> (i32, i32) {
+        let start = *off;
+        let len = s.encode_utf16().count() as i32;
+        buf.push_str(s);
+        *off += len;
+        (start, len)
     };
-    let ms = started.elapsed().as_millis();
-    let _ = m
-        .edit(InputMessage::new().html(format!(
-            "🏓 <b>Pong!</b> <code>{ms} ms</code>\n\
-             ⚡ <b>Engine:</b> <code>Cilik v2 Rust Core</code>\n\
-             👥 <b>Online Clients:</b> <code>{}</code> | <b>Active Copies:</b> <code>{}</code>",
-            ctx.mgr.active_count(),
-            ctx.mgr.copy_engine().active_count()
-        )))
+
+    // Line 1: <b>{emot_pong} Pong:</b> <code>{delta_ping}ms</code>
+    let (l1_start, _) = (utf16_len, 0);
+    let (ep_off, ep_len) = push(&mut text, &mut utf16_len, &e_pong);
+    if let Some(doc_id) = id_pong {
+        entities.push(
+            tl::types::MessageEntityCustomEmoji {
+                offset: ep_off,
+                length: ep_len,
+                document_id: doc_id,
+            }
+            .into(),
+        );
+    }
+    push(&mut text, &mut utf16_len, " Pong:");
+    entities.push(
+        tl::types::MessageEntityBold {
+            offset: l1_start,
+            length: utf16_len - l1_start,
+        }
+        .into(),
+    );
+    push(&mut text, &mut utf16_len, " ");
+    let (p_off, p_len) = push(&mut text, &mut utf16_len, delta_ping_str);
+    entities.push(
+        tl::types::MessageEntityCode {
+            offset: p_off,
+            length: p_len,
+        }
+        .into(),
+    );
+    push(&mut text, &mut utf16_len, "\n");
+
+    // Line 2: <b>{emot_uptime} Uptime:</b> <code>{uptime}</code>
+    let l2_start = utf16_len;
+    let (eu_off, eu_len) = push(&mut text, &mut utf16_len, &e_up);
+    if let Some(doc_id) = id_up {
+        entities.push(
+            tl::types::MessageEntityCustomEmoji {
+                offset: eu_off,
+                length: eu_len,
+                document_id: doc_id,
+            }
+            .into(),
+        );
+    }
+    push(&mut text, &mut utf16_len, " Uptime:");
+    entities.push(
+        tl::types::MessageEntityBold {
+            offset: l2_start,
+            length: utf16_len - l2_start,
+        }
+        .into(),
+    );
+    push(&mut text, &mut utf16_len, " ");
+    let (u_off, u_len) = push(&mut text, &mut utf16_len, uptime_str);
+    entities.push(
+        tl::types::MessageEntityCode {
+            offset: u_off,
+            length: u_len,
+        }
+        .into(),
+    );
+    push(&mut text, &mut utf16_len, "\n");
+
+    // Line 3: <b>{emot_mention} Owner:</b> <a href="tg://user?id=...">Owner Name</a>
+    let l3_start = utf16_len;
+    let (eo_off, eo_len) = push(&mut text, &mut utf16_len, &e_own);
+    if let Some(doc_id) = id_own {
+        entities.push(
+            tl::types::MessageEntityCustomEmoji {
+                offset: eo_off,
+                length: eo_len,
+                document_id: doc_id,
+            }
+            .into(),
+        );
+    }
+    push(&mut text, &mut utf16_len, " Owner:");
+    entities.push(
+        tl::types::MessageEntityBold {
+            offset: l3_start,
+            length: utf16_len - l3_start,
+        }
+        .into(),
+    );
+    push(&mut text, &mut utf16_len, " ");
+    let safe_owner = if owner_name.trim().is_empty() {
+        "Owner"
+    } else {
+        owner_name.trim()
+    };
+    let (o_off, o_len) = push(&mut text, &mut utf16_len, safe_owner);
+    entities.push(
+        tl::types::MessageEntityMentionName {
+            offset: o_off,
+            length: o_len,
+            user_id: owner_uid,
+        }
+        .into(),
+    );
+
+    (text, entities)
+}
+
+/// Exact v1 `.ping`: real MTProto Ping latency + clean Owner/Non-Premium layout & Telegram Premium Custom Emoji layout!
+pub async fn cmd_ping(ctx: &CommandContext<'_>) {
+    let ping_id: i64 = {
+        let mut rng = rand::rng();
+        rng.random_range(1..=i32::MAX as i64)
+    };
+    let started = Instant::now();
+    let _ = ctx.client.invoke(&tl::functions::Ping { ping_id }).await;
+    let delta_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let delta_str = format!("{delta_ms:.3}ms");
+
+    let me = ctx.client.get_me().await.ok();
+    let is_premium = me
+        .as_ref()
+        .map(|u| matches!(&u.raw, tl::enums::User::User(raw) if raw.premium))
+        .unwrap_or(false);
+
+    if ctx.user_id == ctx.mgr.config().owner_id || !is_premium {
+        ctx.reply_html(format!("<b>🏓 Pong!</b>\n<code>{delta_str}</code>"))
+            .await;
+        return;
+    }
+
+    let uptime = format_human_uptime(ctx.mgr.uptime_secs());
+    let (e_pong, e_up, e_own) = tokio::join!(
+        ctx.mgr.db().get_user_emote(ctx.user_id, "EMOJI_PONG"),
+        ctx.mgr.db().get_user_emote(ctx.user_id, "EMOJI_UPTIME"),
+        ctx.mgr.db().get_user_emote(ctx.user_id, "EMOJI_MENTION"),
+    );
+    let pong_raw = e_pong
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| DEFAULT_EMOJI_PONG.to_string());
+    let uptime_raw = e_up
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| DEFAULT_EMOJI_UPTIME.to_string());
+    let mention_raw = e_own
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| DEFAULT_EMOJI_MENTION.to_string());
+    let owner_name = me
+        .as_ref()
+        .map(|u| u.full_name())
+        .unwrap_or_else(|| "Owner".to_string());
+
+    let (plain, entities) = build_premium_ping_message(
+        &pong_raw,
+        &uptime_raw,
+        &mention_raw,
+        &delta_str,
+        &uptime,
+        ctx.user_id,
+        &owner_name,
+    );
+    let _ = ctx
+        .msg
+        .reply(InputMessage::new().text(plain).fmt_entities(entities))
         .await;
+}
+
+/// Exact v1 `.setemoji <pong|uptime|mention> <emoji>` — supports both standard and Telegram Premium custom emojis!
+pub async fn cmd_setemoji(ctx: &CommandContext<'_>) {
+    if ctx.cmd.args.len() < 2 {
+        ctx.reply_html("Usage: <code>.setemoji &lt;pong|uptime|mention&gt; &lt;emoji&gt;</code>")
+            .await;
+        return;
+    }
+    let key = match ctx.cmd.args[0].to_ascii_lowercase().as_str() {
+        "pong" => "EMOJI_PONG",
+        "uptime" => "EMOJI_UPTIME",
+        "mention" => "EMOJI_MENTION",
+        _ => {
+            ctx.reply_html("<b>Mapping tidak ditemukan.</b> Gunakan: <code>pong</code>, <code>uptime</code>, atau <code>mention</code>.")
+                .await;
+            return;
+        }
+    };
+    let val_arg = ctx.cmd.args[1].trim();
+    let custom_id = ctx.msg.fmt_entities().and_then(|ents| {
+        ents.iter().find_map(|e| match e {
+            tl::enums::MessageEntity::CustomEmoji(ce) => Some(ce.document_id),
+            _ => None,
+        })
+    });
+    let stored = match custom_id {
+        Some(doc_id) => format!("<emoji id={doc_id}>{val_arg}</emoji>"),
+        None => val_arg.to_string(),
+    };
+    match ctx.mgr.db().set_user_emote(ctx.user_id, key, &stored).await {
+        Ok(_) => {
+            ctx.reply_html(format!(
+                "<b>✅ <code>{key}</code> Berhasil di setting ke:</b> {}",
+                escape_html(val_arg)
+            ))
+            .await;
+        }
+        Err(e) => {
+            ctx.reply_html(format!(
+                "❌ Gagal simpan emoji: <code>{}</code>",
+                escape_html(&e.to_string())
+            ))
+            .await;
+        }
+    }
+}
+
+/// Exact v1 `.alive` — inline `SmallUbot` status card with `Close` button & HTML fallback.
+pub async fn cmd_alive(ctx: &CommandContext<'_>) {
+    let query = format!(
+        "user_alive_command {} {} 5 {}",
+        ctx.msg.id(),
+        ctx.user_id,
+        ctx.chat_id_signed()
+    );
+    if ctx.send_inline_bot_query(&query).await {
+        return;
+    }
+    let status = if ctx.user_id == ctx.mgr.config().owner_id {
+        "founder"
+    } else if ctx.mgr.config().is_admin(ctx.user_id) {
+        "admin"
+    } else {
+        "user"
+    };
+    let plan = ctx.mgr.hot_cache().get_plan(ctx.user_id);
+    let exp = ctx
+        .mgr
+        .db()
+        .get_date_end(ctx.user_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|d| d.with_timezone(&Jakarta).format("%d-%B-%Y").to_string())
+        .unwrap_or_else(|| "None".to_string());
+    let uptime = format_human_uptime(ctx.mgr.uptime_secs());
+    ctx.reply_html(format!(
+        "<b>SmallUbot</b>\n\
+         \x20   <b>status:</b> <b><i>{}</i></b> | {status}\n\
+         \x20   • <b>expired:</b> <code>{exp}</code>\n\
+         \x20   • <b>cilik_uptime:</b> <code>{uptime}</code>\n\n\
+         ® <i>small bot, but lots of features</i>",
+        escape_html(&plan)
+    ))
+    .await;
 }
 
 pub async fn cmd_help(ctx: &CommandContext<'_>) {
@@ -62,8 +379,14 @@ pub async fn cmd_help(ctx: &CommandContext<'_>) {
         return;
     }
 
-    // Prefer interactive inline paginated menu via `@username_bot` (matches v1!), fallback to HTML text if blocked.
-    if ctx.send_inline_bot_query("help").await {
+    // Prefer exact v1 interactive inline paginated menu via `@username_bot`, fallback to HTML text if blocked.
+    let inline_q = format!(
+        "user_help_command {} {} 5 {}",
+        ctx.msg.id(),
+        ctx.user_id,
+        ctx.chat_id_signed()
+    );
+    if ctx.send_inline_bot_query(&inline_q).await {
         return;
     }
 
@@ -412,5 +735,49 @@ pub async fn cmd_saran(ctx: &CommandContext<'_>) {
             .await
         }
         Err(e) => ctx.reply_html(format!("❌ Gagal kirim saran: <code>{e}</code>")).await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_v1_custom_emoji_tags_and_plain_fallback() {
+        assert_eq!(
+            parse_custom_emoji_tag(DEFAULT_EMOJI_PONG, "🏓"),
+            ("🏓".to_string(), Some(5269563867305879894))
+        );
+        assert_eq!(
+            parse_custom_emoji_tag("⚡", "🏓"),
+            ("⚡".to_string(), None)
+        );
+    }
+
+    #[test]
+    fn builds_v1_premium_ping_entities_with_exact_utf16_offsets() {
+        let (text, entities) = build_premium_ping_message(
+            DEFAULT_EMOJI_PONG,
+            DEFAULT_EMOJI_UPTIME,
+            DEFAULT_EMOJI_MENTION,
+            "12.345ms",
+            "1h:2m:3s",
+            1784606556,
+            "Cilik Owner",
+        );
+        assert!(text.contains("🏓 Pong: 12.345ms\n"));
+        assert!(text.contains("⏰ Uptime: 1h:2m:3s\n"));
+        assert!(text.contains("👑 Owner: Cilik Owner"));
+
+        // 3 custom emojis + 3 bold + 2 code + 1 mention = 9 entities
+        assert_eq!(entities.len(), 9);
+        assert!(matches!(
+            entities[0],
+            tl::enums::MessageEntity::CustomEmoji(tl::types::MessageEntityCustomEmoji {
+                offset: 0,
+                length: 2,
+                document_id: 5269563867305879894,
+            })
+        ));
     }
 }

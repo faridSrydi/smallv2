@@ -68,6 +68,7 @@ pub struct ClientManager {
     copy_engine: CopyEngine,
     vc_client: VcSidecarClient,
     http: reqwest::Client,
+    started_at: Instant,
     clients: Arc<DashMap<i64, RunningClient>>,
     prefixes: Arc<DashMap<i64, Vec<String>>>,
     expiry_cache: Arc<DashMap<i64, Option<DateTime<Utc>>>>,
@@ -104,6 +105,7 @@ impl ClientManager {
             copy_engine,
             vc_client,
             http,
+            started_at: Instant::now(),
             clients: Arc::new(DashMap::new()),
             prefixes: Arc::new(DashMap::new()),
             expiry_cache: Arc::new(DashMap::new()),
@@ -120,6 +122,30 @@ impl ClientManager {
     /// Shared pooled HTTP client across all plugins (avoids per-command TLS store allocation).
     pub fn http(&self) -> &reqwest::Client {
         &self.http
+    }
+
+    /// Process uptime in seconds (used for v1-parity `.ping` and `.alive`).
+    pub fn uptime_secs(&self) -> u64 {
+        self.started_at.elapsed().as_secs()
+    }
+
+    /// Delete messages in a chat on behalf of an online userbot (replaces v1 Redis `cilik:delete_msg` for inline Close button).
+    pub async fn delete_messages_for_user(&self, user_id: i64, chat_id: i64, msg_ids: &[i32]) {
+        if msg_ids.is_empty() {
+            return;
+        }
+        let Some(client) = self.clients.get(&user_id).map(|c| c.client.clone()) else {
+            return;
+        };
+        let mut dialogs = client.iter_dialogs();
+        while let Ok(Some(d)) = dialogs.next().await {
+            if crate::plugins::peer_id_to_bot_api_id(d.peer().id()) == chat_id {
+                if let Ok(Some(pref)) = d.peer().to_ref().await {
+                    let _ = client.delete_messages(pref, msg_ids).await;
+                }
+                return;
+            }
+        }
     }
 
     pub fn client_cancel_token(&self, user_id: i64) -> Option<CancellationToken> {

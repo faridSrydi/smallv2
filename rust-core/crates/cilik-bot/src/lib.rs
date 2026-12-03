@@ -1,3 +1,4 @@
+pub mod help_menu;
 pub mod inline;
 pub mod pdf_tools;
 pub mod polling;

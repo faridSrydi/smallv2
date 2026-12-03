@@ -1,10 +1,15 @@
-use crate::polling::{build_help_menu_page, EditTarget};
+use crate::help_menu::{build_v1_help_page, format_human_uptime};
+use crate::polling::EditTarget;
 use crate::BotManager;
+use chrono_tz::Asia::Jakarta;
 use cilik_plugins::plugins::escape_html;
 use cilik_plugins::plugins::utilities::{eval_math_expr, map_unicode_font, to_smallcaps};
 use serde_json::{json, Value};
 use std::time::Instant;
 use tracing::warn;
+
+const ABOUT_BOT_THUMB: &str = "https://i.imgur.com/zRglRz3.png";
+const ROCKET_THUMB: &str = "https://i.imgur.com/PDaYHd8.png";
 
 impl BotManager {
     /// Handle all Telegram Bot API `inline_query` requests triggered by userbots (`via @username_bot`).
@@ -16,14 +21,126 @@ impl BotManager {
             return;
         }
 
-        let results = if query.is_empty() || query.eq_ignore_ascii_case("help") {
-            let (html, markup) = build_help_menu_page(0);
-            vec![article_result(
+        let results = if query.is_empty() {
+            let prefixes = self.clients.get_prefixes(from_id);
+            let (help_html, help_markup) =
+                build_v1_help_page(0, &prefixes, &format!("close {from_id}"));
+            let about_html = "🤖 <b>Tentang Cilik-Smallbot</b>.\n\n\
+                Dengan Cilik-Smallbot, Anda dapat melakukan hal-hal berikut:\n\n\
+                • Mengirim pesan ke semua grup / pengguna secara bersamaan atau bisa disebut Gcast\n\
+                • Mengelola grup / channel\n\
+                • Mengunduh media, seperti foto dan video dari sosmed seperti TikTok, Instagram, dll.\n\
+                • Mengonversi format media, seperti video jadi mp3 atau sebaliknya\n\
+                • Menyimpan media yang ke restricted / dibatasi\n\
+                • Balasan pesan otomatis\n\
+                • Melakukan Fake OS / naik ke obrolan suara menggunakan bot\n\
+                • Menggunakan Fitur AI / ChatGPT untuk mengerjakan tugas\n\
+                • Membuat Sticker\n\n\
+                <i>...Dan masih banyak lagi!</i>";
+            let about_markup = json!({
+                "inline_keyboard": [[
+                    {"text": "🏠 Home", "url": "https://t.me/SmallUbot"},
+                    {"text": "💌 Support", "url": "https://t.me/csbsupport"}
+                ]]
+            });
+            let mut about_art = article_result(
+                "about_0",
+                "About Small Ubot",
+                "Dengan bot ini anda dapat melakukan pembuatan Userbot dengan mudah",
+                about_html,
+                Some(about_markup),
+            );
+            about_art["thumbnail_url"] = json!(ABOUT_BOT_THUMB);
+
+            let mut help_art = article_result(
                 "help_0",
-                "📚 Menu Bantuan Cilik SmallUbot v2",
-                "Tampilkan menu bantuan interaktif berpindah halaman",
-                html,
+                "Daftar Perintah",
+                "Daftar menu Small Ubot",
+                &help_html,
+                Some(help_markup),
+            );
+            help_art["thumbnail_url"] = json!(ROCKET_THUMB);
+
+            vec![about_art, help_art]
+        } else if query.eq_ignore_ascii_case("help") || query.starts_with("user_help_command") {
+            let parts: Vec<&str> = query.split_whitespace().collect();
+            let target_uid = parts
+                .get(2)
+                .and_then(|s| s.parse::<i64>().ok())
+                .unwrap_or(from_id);
+            let orig_msg_id = parts.get(1).and_then(|s| s.parse::<i32>().ok());
+            let chat_id = parts.get(4).and_then(|s| s.parse::<i64>().ok());
+            let close_cb = match (orig_msg_id, chat_id) {
+                (Some(mid), Some(cid)) => format!("close {target_uid} {mid} {cid}"),
+                _ => format!("close {target_uid}"),
+            };
+            let prefixes = self.clients.get_prefixes(target_uid);
+            let (html, markup) = build_v1_help_page(0, &prefixes, &close_cb);
+            let mut art = article_result(
+                "help_0",
+                "Help Menu!",
+                "Daftar menu Small Ubot",
+                &html,
                 Some(markup),
+            );
+            art["thumbnail_url"] = json!(ROCKET_THUMB);
+            vec![art]
+        } else if query.starts_with("user_alive_command") {
+            let parts: Vec<&str> = query.split_whitespace().collect();
+            let orig_msg_id = parts.get(1).copied().unwrap_or("0");
+            let target_uid = parts
+                .get(2)
+                .and_then(|s| s.parse::<i64>().ok())
+                .unwrap_or(from_id);
+            let dc_id = parts.get(3).copied().unwrap_or("5");
+            let chat_id = parts.get(4).copied().unwrap_or("0");
+
+            let status = if target_uid == self.config.owner_id {
+                "founder"
+            } else if self.config.is_admin(target_uid) {
+                "admin"
+            } else {
+                "user"
+            };
+            let plan = self
+                .db
+                .get_plan(target_uid)
+                .await
+                .unwrap_or_else(|_| "small".to_string());
+            let waktuhabis = self
+                .db
+                .get_date_end(target_uid)
+                .await
+                .ok()
+                .flatten()
+                .map(|d| d.with_timezone(&Jakarta).format("%d-%B-%Y").to_string())
+                .unwrap_or_else(|| "None".to_string());
+            let ping_started = Instant::now();
+            let _ = self.http.get(self.api_url("getMe")).send().await;
+            let ping_ms = ping_started.elapsed().as_secs_f64() * 1000.0;
+            let uptime = format_human_uptime(self.clients.uptime_secs());
+
+            let msg = format!(
+                "<b>SmallUbot</b>\n\
+                 \x20   <b>status:</b> <b><i>{}</i></b> | {status}\n\
+                 \x20   • <b>expired:</b> <code>{waktuhabis}</code>\n\
+                 \x20   • <b>dc_id:</b> <code>{dc_id}</code>\n\
+                 \x20   • <b>ping_dc:</b> <code>{ping_ms:.2} ms</code>\n\
+                 \x20   • <b>cilik_uptime:</b> <code>{uptime}</code>\n\n\
+                 ® <i>small bot, but lots of features</i>",
+                escape_html(&plan)
+            );
+            vec![article_result(
+                "alive_0",
+                "alive",
+                "SmallUbot Alive Status",
+                &msg,
+                Some(json!({
+                    "inline_keyboard": [[{
+                        "text": "Close",
+                        "callback_data": format!("close {target_uid} {orig_msg_id} {chat_id}")
+                    }]]
+                })),
             )]
         } else if query.eq_ignore_ascii_case("callculator") || query.eq_ignore_ascii_case("calculator") {
             vec![article_result(
@@ -232,12 +349,13 @@ impl BotManager {
                 })),
             )]
         } else {
-            let (html, markup) = build_help_menu_page(0);
+            let prefixes = self.clients.get_prefixes(from_id);
+            let (html, markup) = build_v1_help_page(0, &prefixes, &format!("close {from_id}"));
             vec![article_result(
                 "help_default",
-                "📚 Menu Bantuan Cilik SmallUbot v2",
-                "Buka menu bantuan interaktif",
-                html,
+                "Daftar Perintah",
+                "Daftar menu Small Ubot",
+                &html,
                 Some(markup),
             )]
         };

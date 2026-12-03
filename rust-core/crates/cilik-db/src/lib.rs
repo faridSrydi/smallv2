@@ -409,6 +409,30 @@ impl AppDatabase {
         Ok(())
     }
 
+    /// Read a user's custom ping emote from `ubot.vars` (`EMOTES.<key>`), 100% compatible with v1 `get_vars(..., "EMOTES")`.
+    pub async fn get_user_emote(&self, user_id: i64, key: &str) -> Result<Option<String>> {
+        let coll: Collection<Document> = self.db_ubot().collection("vars");
+        let found = coll.find_one(doc! { "_id": user_id }).await?;
+        Ok(found.and_then(|d| {
+            d.get_document("EMOTES")
+                .ok()
+                .and_then(|v| v.get_str(key).ok())
+                .map(|s| s.to_string())
+        }))
+    }
+
+    /// Persist a user's custom ping emote into `ubot.vars` (`EMOTES.<key>`).
+    pub async fn set_user_emote(&self, user_id: i64, key: &str, value: &str) -> Result<()> {
+        let coll: Collection<Document> = self.db_ubot().collection("vars");
+        coll.update_one(
+            doc! { "_id": user_id },
+            doc! { "$set": { format!("EMOTES.{key}"): value } },
+        )
+        .upsert(true)
+        .await?;
+        Ok(())
+    }
+
     pub async fn get_sudo_users(&self, user_id: i64) -> Result<Vec<i64>> {
         let coll: Collection<Document> = self.db_ubot().collection("vars");
         let found = coll.find_one(doc! { "_id": user_id }).await?;

@@ -1,3 +1,8 @@
+use crate::help_menu::{
+    build_v1_admin_submenu, build_v1_anim_page, build_v1_custom_anim_help, build_v1_fun_submenu,
+    build_v1_game_submenu, build_v1_help_page, build_v1_module_detail, build_v1_trans_submenu,
+    HELP_MODULES,
+};
 use crate::{BotManager, UnoLobby};
 use chrono::Utc;
 use chrono_tz::Asia::Jakarta;
@@ -544,8 +549,9 @@ impl BotManager {
             }
 
             "help" => {
-                let (html, markup) = build_help_menu_page(0);
-                let _ = self.send_html_with_markup(chat_id, html, Some(markup)).await;
+                let prefixes = self.clients.get_prefixes(user_id);
+                let (html, markup) = build_v1_help_page(0, &prefixes, &format!("close {user_id}"));
+                let _ = self.send_html_with_markup(chat_id, &html, Some(markup)).await;
             }
 
             "imgtopdf" if chat_type == "private" => {
@@ -940,20 +946,176 @@ impl BotManager {
             }
         }
 
-        // 5. Interactive Help Pagination (`help:page:<n>` or `help:cat:<name>`) — works on inline & direct messages!
+        // 5. v1-Parity Help Pagination, Sub-menus, Ignore & Close buttons!
+        if data == "ignore" {
+            self.answer_callback(cb_id, "📍 Posisi menu", false).await;
+            return;
+        }
+
+        if let Some(rest) = data.strip_prefix("close ") {
+            let segs: Vec<&str> = rest.split_whitespace().collect();
+            let owner_uid = segs.first().and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+            if owner_uid != 0 && actor_id != owner_uid {
+                self.answer_callback(cb_id, "❌ ini bukan button anda", true)
+                    .await;
+                return;
+            }
+            self.answer_callback(cb_id, "", false).await;
+
+            // If triggered from an inline userbot `.help` / `.alive`, also delete original command message via userbot!
+            let orig_msg_id = segs.get(1).and_then(|s| s.parse::<i32>().ok());
+            let target_chat_id = segs.get(2).and_then(|s| s.parse::<i64>().ok());
+            if let (Some(mid), Some(cid)) = (orig_msg_id, target_chat_id) {
+                self.clients
+                    .delete_messages_for_user(owner_uid, cid, &[mid])
+                    .await;
+            }
+
+            match &target {
+                EditTarget::Chat { chat_id: cid, message_id: mid } => {
+                    let deleted = self
+                        .http
+                        .post(self.api_url("deleteMessage"))
+                        .json(&json!({"chat_id": cid, "message_id": mid}))
+                        .send()
+                        .await
+                        .map(|r| r.status().is_success())
+                        .unwrap_or(false);
+                    if !deleted {
+                        self.edit_target_html(&target, "Tutup", None).await;
+                    }
+                }
+                EditTarget::Inline(_) => {
+                    self.edit_target_html(&target, "Tutup", None).await;
+                }
+            }
+            return;
+        }
+
+        if let Some(inner) = data.strip_prefix("help_module(").and_then(|s| s.strip_suffix(')')) {
+            if let Some((slug, page_str)) = inner.rsplit_once(',') {
+                let page = page_str.parse::<usize>().unwrap_or(0);
+                self.answer_callback(cb_id, "", false).await;
+                let (html, markup) = build_v1_module_detail(slug, page, actor_id);
+                self.edit_target_html(&target, &html, Some(markup)).await;
+                return;
+            }
+        }
+        if let Some(inner) = data.strip_prefix("help_prev(").and_then(|s| s.strip_suffix(')')) {
+            let curr = inner.parse::<usize>().unwrap_or(0);
+            let max_pages = ((HELP_MODULES.len() + 1) / 2 + 3) / 4;
+            let prev = if curr == 0 { max_pages.saturating_sub(1) } else { curr - 1 };
+            let prefixes = self.clients.get_prefixes(actor_id);
+            let (html, markup) = build_v1_help_page(prev, &prefixes, &format!("close {actor_id}"));
+            self.answer_callback(cb_id, "", false).await;
+            self.edit_target_html(&target, &html, Some(markup)).await;
+            return;
+        }
+        if let Some(inner) = data.strip_prefix("help_next(").and_then(|s| s.strip_suffix(')')) {
+            let curr = inner.parse::<usize>().unwrap_or(0);
+            let prefixes = self.clients.get_prefixes(actor_id);
+            let (html, markup) =
+                build_v1_help_page(curr + 1, &prefixes, &format!("close {actor_id}"));
+            self.answer_callback(cb_id, "", false).await;
+            self.edit_target_html(&target, &html, Some(markup)).await;
+            return;
+        }
+        if let Some(inner) = data.strip_prefix("help_back(").and_then(|s| s.strip_suffix(')')) {
+            let page = inner.parse::<usize>().unwrap_or(0);
+            let prefixes = self.clients.get_prefixes(actor_id);
+            let (html, markup) = build_v1_help_page(page, &prefixes, &format!("close {actor_id}"));
+            self.answer_callback(cb_id, "", false).await;
+            self.edit_target_html(&target, &html, Some(markup)).await;
+            return;
+        }
+        if let Some(rest) = data.strip_prefix("admin ") {
+            let segs: Vec<&str> = rest.split_whitespace().collect();
+            let action = segs.first().copied().unwrap_or("admin_back");
+            let page = segs.get(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+            self.answer_callback(cb_id, "", false).await;
+            let (html, markup) = build_v1_admin_submenu(action, page, actor_id);
+            self.edit_target_html(&target, &html, Some(markup)).await;
+            return;
+        }
+        if let Some(rest) = data.strip_prefix("game_help ") {
+            let segs: Vec<&str> = rest.split_whitespace().collect();
+            let action = segs.first().copied().unwrap_or("back");
+            let page = segs.get(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+            self.answer_callback(cb_id, "", false).await;
+            let (html, markup) = build_v1_game_submenu(action, page, actor_id);
+            self.edit_target_html(&target, &html, Some(markup)).await;
+            return;
+        }
+        if let Some(rest) = data.strip_prefix("trans_code ") {
+            let segs: Vec<&str> = rest.split_whitespace().collect();
+            let action = segs.first().copied().unwrap_or("lang_back");
+            let page = segs.get(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+            self.answer_callback(cb_id, "", false).await;
+            let (html, markup) = build_v1_trans_submenu(action, page, actor_id);
+            self.edit_target_html(&target, &html, Some(markup)).await;
+            return;
+        }
+        if let Some(rest) = data.strip_prefix("fun_code ") {
+            let segs: Vec<&str> = rest.split_whitespace().collect();
+            let action = segs.first().copied().unwrap_or("un_fun_back");
+            let page = segs.get(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+            self.answer_callback(cb_id, "", false).await;
+            let (html, markup) = build_v1_fun_submenu(action, page, actor_id);
+            self.edit_target_html(&target, &html, Some(markup)).await;
+            return;
+        }
+        if data.starts_with("prev_anim ")
+            || data.starts_with("next_anim ")
+            || data.starts_with("custom_anim ")
+            || data.starts_with("anim_menu ")
+        {
+            let segs: Vec<&str> = data.split_whitespace().collect();
+            let kind = segs.first().copied().unwrap_or("");
+            let range = segs.get(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(1);
+            let back_page = segs.get(2).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+            match kind {
+                "prev_anim" => {
+                    if range > 1 {
+                        self.answer_callback(cb_id, "", false).await;
+                        let (html, markup) = build_v1_anim_page(range - 1, back_page, actor_id);
+                        self.edit_target_html(&target, &html, Some(markup)).await;
+                    } else {
+                        self.answer_callback(cb_id, "next »", true).await;
+                    }
+                }
+                "next_anim" => {
+                    if range < 3 {
+                        self.answer_callback(cb_id, "", false).await;
+                        let (html, markup) = build_v1_anim_page(range + 1, back_page, actor_id);
+                        self.edit_target_html(&target, &html, Some(markup)).await;
+                    } else {
+                        self.answer_callback(cb_id, "« prev", true).await;
+                    }
+                }
+                "custom_anim" => {
+                    self.answer_callback(cb_id, "", false).await;
+                    let (html, markup) = build_v1_custom_anim_help(range, back_page, actor_id);
+                    self.edit_target_html(&target, &html, Some(markup)).await;
+                }
+                _ => {
+                    self.answer_callback(cb_id, "", false).await;
+                    let (html, markup) = build_v1_anim_page(range, back_page, actor_id);
+                    self.edit_target_html(&target, &html, Some(markup)).await;
+                }
+            }
+            return;
+        }
+        // Backwards compatibility for any old `help:page:` buttons still in chat
         if let Some(rest) = data.strip_prefix("help:") {
             self.answer_callback(cb_id, "", false).await;
-            if let Some(p) = rest.strip_prefix("page:") {
-                let page = p.parse::<usize>().unwrap_or(0);
-                let (html, markup) = build_help_menu_page(page);
-                self.edit_target_html(&target, html, Some(markup)).await;
-                return;
-            }
-            if let Some(cat) = rest.strip_prefix("cat:") {
-                let (html, markup) = build_help_category(cat);
-                self.edit_target_html(&target, html, Some(markup)).await;
-                return;
-            }
+            let prefixes = self.clients.get_prefixes(actor_id);
+            let page = rest
+                .strip_prefix("page:")
+                .and_then(|p| p.parse::<usize>().ok())
+                .unwrap_or(0);
+            let (html, markup) = build_v1_help_page(page, &prefixes, &format!("close {actor_id}"));
+            self.edit_target_html(&target, &html, Some(markup)).await;
+            return;
         }
 
         // 5. Restart Userbot (`restart_client`)
@@ -1279,74 +1441,6 @@ fn random_uno_card() -> String {
     let c = COLORS[rng.random_range(0..COLORS.len())];
     let v = VALUES[rng.random_range(0..VALUES.len())];
     format!("{c} {v}")
-}
-
-pub(crate) fn build_help_menu_page(page: usize) -> (&'static str, Value) {
-    match page % 2 {
-        0 => (
-            "📚 <b>Menu Bantuan Cilik SmallUbot v2 (Halaman 1/2)</b>\nPilih kategori di bawah untuk melihat daftar perintah:",
-            json!({
-                "inline_keyboard": [
-                    [
-                        {"text": "📥 Copy & Media", "callback_data": "help:cat:copy"},
-                        {"text": "🎙️ Voice Chat", "callback_data": "help:cat:vc"}
-                    ],
-                    [
-                        {"text": "📢 Gcast & Admin", "callback_data": "help:cat:admin"},
-                        {"text": "🛡️ AFK/PM/AutoReact", "callback_data": "help:cat:auto"}
-                    ],
-                    [
-                        {"text": "📝 Notes & Filter", "callback_data": "help:cat:notes"},
-                        {"text": "⬇️ Downloader", "callback_data": "help:cat:dl"}
-                    ],
-                    [
-                        {"text": "Halaman 2 ➡️", "callback_data": "help:page:1"}
-                    ]
-                ]
-            }),
-        ),
-        _ => (
-            "📚 <b>Menu Bantuan Cilik SmallUbot v2 (Halaman 2/2)</b>\nPilih kategori di bawah untuk melihat daftar perintah:",
-            json!({
-                "inline_keyboard": [
-                    [
-                        {"text": "🎨 Stiker & Edit", "callback_data": "help:cat:sticker"},
-                        {"text": "🧰 AI, Crypto & Tools", "callback_data": "help:cat:tools"}
-                    ],
-                    [
-                        {"text": "🔔 Logs & Post", "callback_data": "help:cat:logs"},
-                        {"text": "🎮 Games & Fun", "callback_data": "help:cat:fun"}
-                    ],
-                    [
-                        {"text": "📄 PDF Tools Bot", "callback_data": "help:cat:pdf"}
-                    ],
-                    [
-                        {"text": "⬅️ Halaman 1", "callback_data": "help:page:0"}
-                    ]
-                ]
-            }),
-        ),
-    }
-}
-
-fn build_help_category(cat: &str) -> (&'static str, Value) {
-    let text = match cat {
-        "copy" => "📥 <b>Copy &amp; Media Streaming</b>\n• <code>.copy &lt;link&gt;</code> — Salin konten public/restricted\n• <code>.copyme &lt;link&gt;</code> — Salin ke Saved Messages\n• <code>.mcopy &lt;link&gt;</code> — Media Group (Pro)\n• <code>.scopy &lt;link&gt;</code> — Story (Pro)\n• <code>.send</code> / <code>.sendme</code> / <code>.cancelcopy</code>",
-        "vc" => "🎙️ <b>Voice Chat &amp; CilikAI</b>\n• <code>.startvc</code>, <code>.stopvc</code>, <code>.vctitle</code>\n• <code>.joinvc</code> / <code>.naik</code>, <code>.gbut</code>, <code>.runyek</code>, <code>.leavevc</code> / <code>.turun</code>\n• <code>.cilikai on|off</code> &amp; <code>.cilikai ask &lt;tanya&gt;</code>",
-        "admin" => "📢 <b>Gcast, Moderasi &amp; Locks</b>\n• <code>.gcast</code>, <code>.addbl</code>, <code>.delbl</code>, <code>.listbl</code>\n• <code>.ban</code>, <code>.unban</code>, <code>.mute</code>, <code>.unmute</code>, <code>.kick</code>, <code>.pin</code>, <code>.unpin</code>, <code>.del</code>, <code>.purge</code>, <code>.zombies</code>\n• <code>.lock</code>, <code>.unlock</code>, <code>.locks</code>, <code>.staff</code>, <code>.invite</code>, <code>.join</code>, <code>.leave</code>",
-        "auto" => "🛡️ <b>AFK, PM Permit &amp; AutoReact</b>\n• <code>.afk [alasan]</code>, <code>.unafk</code>\n• <code>.pmpermit on|off</code>, <code>.ok</code>, <code>.no</code>\n• <code>.autoreact &lt;target&gt; &lt;emoji/random&gt;</code>, <code>.delreact</code>, <code>.listreact</code>",
-        "notes" => "📝 <b>Notes, Filter &amp; SUDO</b>\n• <code>.save</code>, <code>.get</code>, <code>.notes</code>, <code>.clear</code>\n• <code>.filter</code>, <code>.filters</code>, <code>.stop</code>\n• <code>.addsudo</code>, <code>.delsudo</code>, <code>.listsudo</code>",
-        "dl" => "⬇️ <b>Downloader Sosmed &amp; YouTube</b>\n• <code>.dl &lt;link&gt;</code> (TikTok, IG, FB, Twitter/X, YouTube)\n• <code>.pic &lt;query&gt;</code> — Cari gambar Pinterest\n• <code>.vid &lt;judul&gt;</code> &amp; <code>.song &lt;judul&gt;</code>",
-        "sticker" => "🎨 <b>Stiker, Converter &amp; Media Edit</b>\n• <code>.kang</code>, <code>.tosticker</code>, <code>.toimg</code>, <code>.tiny</code>, <code>.mmf</code>, <code>.stt</code>, <code>.packinfo</code>, <code>.q</code>\n• <code>.togif</code>, <code>.tomp3</code>, <code>.toogg</code>, <code>.totext</code>, <code>.carbon</code>, <code>.rmbg</code>, <code>.ocr</code>, <code>.write</code>, <code>.bon</code>, <code>.tolink</code>",
-        "tools" => "🧰 <b>AI, Crypto, QR, Reminders &amp; Tools</b>\n• <code>.ai</code>, <code>.tr</code>, <code>.qrgen</code>, <code>.qrread</code>, <code>.font</code>, <code>.hitung</code>, <code>.tgm</code>, <code>.adzan</code>\n• <code>.price</code>, <code>.conv</code>, <code>.remind</code>, <code>.remindme</code>, <code>.sremind</code> (Pro)\n• <code>.tagall</code>, <code>.canceltag</code>, <code>.spam</code>, <code>.dspam</code>, <code>.stats</code>, <code>.limit</code>, <code>.sg</code>, <code>.id</code>, <code>.whois</code>, <code>.prefix</code>, <code>.ping</code>",
-        "logs" => "🔔 <b>Logger, Auto-Post &amp; Secret Msg</b>\n• <code>.logs on|off</code>, <code>.logdel on|off</code>, <code>.setlogs</code> (Pro)\n• <code>.post</code>, <code>.addpost</code>, <code>.delpost</code>, <code>.listpost</code> (Pro)\n• <code>.msg @user pesan rahasia</code>",
-        "fun" => "🎮 <b>Games &amp; Animasi</b>\n• <code>.suit @user</code>, <code>.uno</code>, <code>.asupan</code>, <code>.ayang</code>, <code>.ayang2</code>\n• <code>.addanim</code>, <code>.delanim</code>, <code>.listanim</code>, <code>*nama</code>, <code>.love</code>, <code>.dino</code>, <code>.santet</code>, dll",
-        _ => "📄 <b>PDF Tools di Bot</b>\n• <code>/imgtopdf</code> → kirim foto-foto → ketik <code>/done</code>\n• Reply file PDF lalu ketik <code>/toimage</code> untuk ubah ke gambar JPEG",
-    };
-    (
-        text,
-        json!({ "inline_keyboard": [[{"text": "🔙 Kembali ke Menu", "callback_data": "help:page:0"}]] }),
-    )
 }
 
 #[cfg(test)]
