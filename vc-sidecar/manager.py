@@ -83,7 +83,15 @@ def _build_media_description(media_path: str) -> Any:
                     channel_count=2,
                 )
 
-        return MediaDescription(microphone=audio)
+        try:
+            return MediaDescription(
+                microphone=audio,
+                speaker=None,
+                camera=None,
+                screen=None,
+            )
+        except TypeError:
+            return MediaDescription(microphone=audio)
     except ImportError:
         return media_path
 
