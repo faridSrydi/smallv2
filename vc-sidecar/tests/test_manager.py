@@ -66,6 +66,39 @@ class TestVoiceCallManager(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(FileNotFoundError):
             await mgr.create_call(user_id=1001, chat_id=-100999, media_path="/does/not/exist.mp3")
 
+    async def test_ntgcalls_v2_signatures_and_relative_resources_path(self):
+        class FakeNTgCallsV2:
+            def __init__(self):
+                self.streams = {}
+                self.connected = {}
+                self.stopped = []
+
+            async def create_call(self, chat_id):
+                return '{"ufrag":"v2","pwd":"ok","ssrc":999}'
+
+            async def set_stream_sources(self, chat_id, mode, media_desc):
+                self.streams[chat_id] = (mode, media_desc)
+
+            async def connect(self, chat_id, params_json, is_presentation):
+                self.connected[chat_id] = (params_json, is_presentation)
+
+            async def stop(self, chat_id):
+                self.stopped.append(chat_id)
+
+        inst = FakeNTgCallsV2()
+        mgr = VoiceCallManager(factory=lambda: inst, media_builder=lambda p: f"v2stream:{p}")
+
+        # Relative `./resources/cilikvc.mp3` should resolve against parent v2/resources/!
+        params = await mgr.create_call(user_id=3003, chat_id=-100555, media_path="./resources/cilikvc.mp3")
+        self.assertIn("v2", params)
+        self.assertIn(-100555, inst.streams)
+
+        await mgr.connect_call(user_id=3003, chat_id=-100555, sfu_params_json='{"transport":{}}')
+        self.assertEqual(inst.connected[-100555], ('{"transport":{}}', False))
+
+        await mgr.leave_call(user_id=3003, chat_id=-100555)
+        self.assertEqual(inst.stopped, [-100555])
+
     async def test_cilikai_lifecycle_cleaned_on_leave(self):
         mgr = VoiceCallManager(factory=FakeNTgCalls, media_builder=lambda p: p)
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tf:

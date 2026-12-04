@@ -165,12 +165,23 @@ impl VcSidecarClient {
         join_as: tl::enums::InputPeer,
         media_path: &Path,
     ) -> Result<()> {
-        let media_str = media_path
+        // Resolve relative RESOURCES_DIR (e.g. `./resources/cilikvc.mp3`) to an absolute path
+        // because `cilik-vc.service` runs in `/opt/cilik-v2/vc-sidecar` while `cilik-server` runs in `/opt/cilik-v2`!
+        let abs_media = std::fs::canonicalize(media_path).unwrap_or_else(|_| {
+            if media_path.is_relative() {
+                std::env::current_dir()
+                    .map(|cwd| cwd.join(media_path))
+                    .unwrap_or_else(|_| media_path.to_path_buf())
+            } else {
+                media_path.to_path_buf()
+            }
+        });
+        let media_str = abs_media
             .to_str()
             .ok_or_else(|| anyhow!("Invalid UTF-8 media path"))?;
 
         // Step 1: Request local WebRTC parameters from sidecar
-        let create_resp: CreateCallResponse = self
+        let resp = self
             .http
             .post(format!("{}/v1/calls/create", self.base_url))
             .header("X-VC-Token", &self.token)
@@ -181,18 +192,16 @@ impl VcSidecarClient {
             })
             .send()
             .await
-            .context("Failed calling VC sidecar /v1/calls/create")?
-            .error_for_status()
-            .context("VC sidecar rejected /v1/calls/create")?
-            .json()
-            .await?;
+            .context("Failed calling VC sidecar /v1/calls/create")?;
+        let resp = ensure_sidecar_ok(resp, "/v1/calls/create").await?;
+        let create_resp: CreateCallResponse = resp.json().await?;
 
         if !create_resp.ok {
             return Err(anyhow!("VC sidecar failed to create call parameters"));
         }
 
         // Step 2: Invoke Telegram phone.JoinGroupCall on Rust's MTProto connection
-        let updates = client
+        let updates = match client
             .invoke(&tl::functions::phone::JoinGroupCall {
                 muted: false,
                 video_stopped: true,
@@ -206,14 +215,23 @@ impl VcSidecarClient {
                 }),
             })
             .await
-            .context("phone.JoinGroupCall failed")?;
+        {
+            Ok(u) => u,
+            Err(e) => {
+                let _ = self.cleanup_sidecar_call(user_id, chat_id).await;
+                return Err(anyhow!("phone.JoinGroupCall failed: {e}"));
+            }
+        };
 
         // Step 3: Extract Telegram's SFU JSON payload from Updates
-        let sfu_json = extract_group_call_params(&updates)
-            .ok_or_else(|| anyhow!("Telegram did not return group call transport params"))?;
+        let Some(sfu_json) = extract_group_call_params(&updates) else {
+            let _ = self.cleanup_sidecar_call(user_id, chat_id).await;
+            return Err(anyhow!("Telegram did not return group call transport params"));
+        };
 
         // Step 4: Connect WebRTC stream in sidecar
-        self.http
+        let connect_resp = self
+            .http
             .post(format!("{}/v1/calls/connect", self.base_url))
             .header("X-VC-Token", &self.token)
             .json(&ConnectCallPayload {
@@ -223,12 +241,24 @@ impl VcSidecarClient {
             })
             .send()
             .await
-            .context("Failed calling VC sidecar /v1/calls/connect")?
-            .error_for_status()
-            .context("VC sidecar rejected /v1/calls/connect")?;
+            .context("Failed calling VC sidecar /v1/calls/connect")?;
+        if let Err(e) = ensure_sidecar_ok(connect_resp, "/v1/calls/connect").await {
+            let _ = self.cleanup_sidecar_call(user_id, chat_id).await;
+            return Err(e);
+        }
 
         info!(user_id, chat_id, "Hybrid Voice Chat connected successfully");
         Ok(())
+    }
+
+    async fn cleanup_sidecar_call(&self, user_id: i64, chat_id: i64) {
+        let _ = self
+            .http
+            .post(format!("{}/v1/calls/leave", self.base_url))
+            .header("X-VC-Token", &self.token)
+            .json(&LeaveCallPayload { user_id, chat_id })
+            .send()
+            .await;
     }
 
     /// Hybrid `.leavevc` / `.turun`: stop WebRTC stream + invoke `phone.LeaveGroupCall`.
@@ -260,15 +290,15 @@ impl VcSidecarClient {
 
     /// Activate CilikAI voice assistant loop inside the isolated `vc-sidecar`.
     pub async fn start_cilikai(&self, user_id: i64, chat_id: i64) -> Result<()> {
-        self.http
+        let resp = self
+            .http
             .post(format!("{}/v1/calls/cilikai/start", self.base_url))
             .header("X-VC-Token", &self.token)
             .json(&LeaveCallPayload { user_id, chat_id })
             .send()
             .await
-            .context("Failed calling VC sidecar /v1/calls/cilikai/start")?
-            .error_for_status()
-            .context("VC sidecar rejected /v1/calls/cilikai/start")?;
+            .context("Failed calling VC sidecar /v1/calls/cilikai/start")?;
+        ensure_sidecar_ok(resp, "/v1/calls/cilikai/start").await?;
         Ok(())
     }
 
@@ -297,15 +327,31 @@ impl VcSidecarClient {
             }))
             .send()
             .await
-            .context("Failed calling VC sidecar /v1/calls/cilikai/ask")?
-            .error_for_status()
-            .context("VC sidecar rejected /v1/calls/cilikai/ask")?;
+            .context("Failed calling VC sidecar /v1/calls/cilikai/ask")?;
+        let resp = ensure_sidecar_ok(resp, "/v1/calls/cilikai/ask").await?;
         let val: serde_json::Value = resp.json().await?;
         Ok(val
             .get("answer")
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string())
+    }
+}
+
+async fn ensure_sidecar_ok(resp: reqwest::Response, endpoint: &str) -> Result<reqwest::Response> {
+    if resp.status().is_success() {
+        return Ok(resp);
+    }
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    let detail = serde_json::from_str::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|v| v.get("detail").and_then(|d| d.as_str()).map(String::from))
+        .unwrap_or_else(|| body.trim().to_string());
+    if detail.is_empty() {
+        Err(anyhow!("VC sidecar rejected {endpoint} (HTTP {status})"))
+    } else {
+        Err(anyhow!("VC sidecar rejected {endpoint} (HTTP {status}): {detail}"))
     }
 }
 

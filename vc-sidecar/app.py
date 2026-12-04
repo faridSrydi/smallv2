@@ -20,6 +20,8 @@ logging.basicConfig(
     format="[ %(levelname)s ] - %(name)s - %(message)s",
 )
 
+logger = logging.getLogger("cilik.vc_app")
+
 EXPECTED_TOKEN = os.getenv("VC_SIDECAR_TOKEN", "")
 
 app = FastAPI(title="Cilik VC Sidecar (ntgcalls-only)", version="2.0.0")
@@ -81,9 +83,11 @@ async def create_call(
         )
         return {"ok": True, "join_params_json": join_params}
     except FileNotFoundError as exc:
+        logger.warning("create_call media missing: %s", exc)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        logger.exception("create_call failed for user_id=%s chat_id=%s", req.user_id, req.chat_id)
+        raise HTTPException(status_code=500, detail=f"{type(exc).__name__}: {exc}") from exc
 
 
 @app.post("/v1/calls/connect")
@@ -101,7 +105,8 @@ async def connect_call(
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        logger.exception("connect_call failed for user_id=%s chat_id=%s", req.user_id, req.chat_id)
+        raise HTTPException(status_code=500, detail=f"{type(exc).__name__}: {exc}") from exc
 
 
 @app.post("/v1/calls/leave")

@@ -26,26 +26,89 @@ def _default_ntgcalls_factory() -> Any:
     return NTgCalls()
 
 
-def _build_media_description(media_path: str) -> Any:
-    """Build an ntgcalls MediaDescription / InputMode audio stream via ffmpeg pipe."""
-    try:
-        from ntgcalls import AudioDescription, InputMode, MediaDescription  # type: ignore
+def _resolve_media_path(media_path: str) -> str:
+    """Resolve media_path robustly even if caller passed a relative `./resources/...` path."""
+    if os.path.exists(media_path):
+        return os.path.abspath(media_path)
+    sidecar_dir = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        os.path.abspath(os.path.join(sidecar_dir, "..", media_path)),
+        os.path.abspath(os.path.join(sidecar_dir, "..", "resources", os.path.basename(media_path))),
+        os.path.abspath(os.path.join("/opt/cilik-v2/resources", os.path.basename(media_path))),
+    ]
+    for cand in candidates:
+        if os.path.exists(cand):
+            return cand
+    raise FileNotFoundError(f"Media file not found: {media_path}")
 
-        ffmpeg_cmd = (
-            f'ffmpeg -loglevel panic -i "{media_path}" '
-            f"-f s16le -ac 2 -ar 48000 pipe:1"
-        )
-        return MediaDescription(
-            microphone=AudioDescription(
-                media_source=InputMode.SHELL,
+
+def _build_media_description(media_path: str) -> Any:
+    """Build an ntgcalls MediaDescription audio stream via ffmpeg pipe (supports ntgcalls 2.x & 1.x)."""
+    ffmpeg_cmd = (
+        f'ffmpeg -loglevel panic -i "{media_path}" '
+        f"-f s16le -ac 2 -ar 48000 pipe:1"
+    )
+    try:
+        import ntgcalls  # type: ignore
+
+        MediaDescription = ntgcalls.MediaDescription
+        AudioDescription = ntgcalls.AudioDescription
+        # ntgcalls >= 2.0 renamed InputMode -> MediaSource
+        source_enum = getattr(ntgcalls, "MediaSource", None) or getattr(ntgcalls, "InputMode", None)
+        if source_enum is None:
+            raise ImportError("ntgcalls missing MediaSource/InputMode")
+        shell_source = getattr(source_enum, "SHELL")
+
+        try:
+            audio = AudioDescription(
+                media_source=shell_source,
                 input=ffmpeg_cmd,
                 sample_rate=48000,
                 channel_count=2,
+                keep_open=False,
             )
-        )
+        except TypeError:
+            try:
+                audio = AudioDescription(
+                    media_source=shell_source,
+                    input=ffmpeg_cmd,
+                    sample_rate=48000,
+                    channel_count=2,
+                )
+            except TypeError:
+                audio = AudioDescription(
+                    input_mode=shell_source,
+                    input=ffmpeg_cmd,
+                    sample_rate=48000,
+                    channel_count=2,
+                )
+
+        return MediaDescription(microphone=audio)
     except ImportError:
-        # Fallback for older/alternate ntgcalls wheel signatures
         return media_path
+
+
+async def _apply_stream_sources(engine: Any, chat_id: int, media_desc: Any) -> None:
+    """Attach/swap audio stream on an existing call across ntgcalls 2.x and 1.x."""
+    if hasattr(engine, "set_stream_sources"):
+        try:
+            from ntgcalls import StreamMode  # type: ignore
+            mode = StreamMode.CAPTURE
+        except Exception:
+            mode = 0
+        res = engine.set_stream_sources(chat_id, mode, media_desc)
+        if asyncio.iscoroutine(res):
+            await res
+        return
+    if hasattr(engine, "change_stream"):
+        res = engine.change_stream(chat_id, media_desc)
+        if asyncio.iscoroutine(res):
+            await res
+        return
+    if hasattr(engine, "play"):
+        res = engine.play(chat_id, media_desc)
+        if asyncio.iscoroutine(res):
+            await res
 
 
 @dataclass
@@ -81,28 +144,49 @@ class VoiceCallManager:
 
     async def create_call(self, user_id: int, chat_id: int, media_path: str) -> str:
         """Create local WebRTC parameters JSON to be sent via Rust `phone.JoinGroupCall`."""
-        if not os.path.exists(media_path):
-            raise FileNotFoundError(f"Media file not found: {media_path}")
+        resolved_path = _resolve_media_path(media_path)
 
         async with self._lock:
             engine = self._get_or_create_engine(user_id)
-            media_desc = self._media_builder(media_path)
+            media_desc = self._media_builder(resolved_path)
 
-            # Support both ntgcalls v2 (`create_call`) and newer (`create_group_call`) signatures
+            # Stop any stale call for this (user_id, chat_id) so re-joining never throws ConnectionAlreadyExists
+            if (user_id, chat_id) in self._calls and hasattr(engine, "stop"):
+                try:
+                    stop_res = engine.stop(chat_id)
+                    if asyncio.iscoroutine(stop_res):
+                        await stop_res
+                except Exception:
+                    pass
+                self._calls.pop((user_id, chat_id), None)
+
+            # Support both ntgcalls 2.x (`create_call(chat_id)` + `set_stream_sources`) and older 2-arg `create_call(chat_id, media_desc)`
+            need_set_stream = False
             if hasattr(engine, "create_call"):
-                raw_params = engine.create_call(chat_id, media_desc)
+                try:
+                    raw_params = engine.create_call(chat_id, media_desc)
+                except TypeError:
+                    raw_params = engine.create_call(chat_id)
+                    need_set_stream = True
             elif hasattr(engine, "create_group_call"):
-                raw_params = engine.create_group_call(chat_id, media_desc)
+                try:
+                    raw_params = engine.create_group_call(chat_id, media_desc)
+                except TypeError:
+                    raw_params = engine.create_group_call(chat_id)
+                    need_set_stream = True
             else:
                 raise RuntimeError("Unsupported NTgCalls version: missing create_call")
 
             if asyncio.iscoroutine(raw_params):
                 raw_params = await raw_params
 
+            if need_set_stream:
+                await _apply_stream_sources(engine, chat_id, media_desc)
+
             self._calls[(user_id, chat_id)] = ActiveCallEntry(
                 user_id=user_id,
                 chat_id=chat_id,
-                media_path=media_path,
+                media_path=resolved_path,
                 connected=False,
             )
             logger.info("Created WebRTC join params for user_id=%s chat_id=%s", user_id, chat_id)
@@ -116,9 +200,15 @@ class VoiceCallManager:
                 raise KeyError(f"No NTgCalls engine active for user_id={user_id}")
 
             if hasattr(engine, "connect"):
-                res = engine.connect(chat_id, sfu_params_json)
+                try:
+                    res = engine.connect(chat_id, sfu_params_json, False)
+                except TypeError:
+                    res = engine.connect(chat_id, sfu_params_json)
             elif hasattr(engine, "connect_call"):
-                res = engine.connect_call(chat_id, sfu_params_json)
+                try:
+                    res = engine.connect_call(chat_id, sfu_params_json, False)
+                except TypeError:
+                    res = engine.connect_call(chat_id, sfu_params_json)
             else:
                 raise RuntimeError("Unsupported NTgCalls version: missing connect")
 
@@ -156,22 +246,14 @@ class VoiceCallManager:
 
     async def change_stream(self, user_id: int, chat_id: int, media_path: str) -> None:
         """Hot-swap the audio stream playing inside an active NTgCalls voice chat."""
-        if not os.path.exists(media_path):
-            raise FileNotFoundError(f"Media file not found: {media_path}")
+        resolved_path = _resolve_media_path(media_path)
         async with self._lock:
             engine = self._engines.get(user_id)
             if engine is None or (user_id, chat_id) not in self._calls:
                 raise KeyError(f"No active call for user_id={user_id} chat_id={chat_id}")
-            media_desc = self._media_builder(media_path)
-            if hasattr(engine, "change_stream"):
-                res = engine.change_stream(chat_id, media_desc)
-                if asyncio.iscoroutine(res):
-                    await res
-            elif hasattr(engine, "play"):
-                res = engine.play(chat_id, media_desc)
-                if asyncio.iscoroutine(res):
-                    await res
-            self._calls[(user_id, chat_id)].media_path = media_path
+            media_desc = self._media_builder(resolved_path)
+            await _apply_stream_sources(engine, chat_id, media_desc)
+            self._calls[(user_id, chat_id)].media_path = resolved_path
 
     async def ask_cilikai(
         self,
