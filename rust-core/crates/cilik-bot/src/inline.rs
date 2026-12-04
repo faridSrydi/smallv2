@@ -159,8 +159,8 @@ impl BotManager {
             vec![article_result(
                 "calc_0",
                 "🧮 Kalkulator Interaktif",
-                "Kalkulator tombol inline Cilik v2",
-                "🧮 <b>Kalkulator Cilik v2</b>\n\n<code>0</code>",
+                "Kalkulator tombol inline",
+                "🧮 <b>Kalkulator</b>\n\n<code>0</code>",
                 Some(build_calc_keyboard()),
             )]
         } else if let Some(rest) = query.strip_prefix("get_font") {
@@ -223,7 +223,7 @@ impl BotManager {
                 "uno_0",
                 "🃏 UNO Game Lobby",
                 "Mulai lobby UNO interaktif di grup",
-                "🃏 <b>UNO Game Lobby (Cilik v2)</b>\n\nTekan <b>Gabung</b> untuk ikut bermain (min. 2 pemain), lalu tekan <b>Mulai</b>!",
+                "🃏 <b>UNO Game Lobby</b>\n\nTekan <b>Gabung</b> untuk ikut bermain (min. 2 pemain), lalu tekan <b>Mulai</b>!",
                 Some(json!({
                     "inline_keyboard": [
                         [
@@ -451,7 +451,7 @@ impl BotManager {
         };
         self.edit_target_html(
             target,
-            &format!("🧮 <b>Kalkulator Cilik v2</b>\n\n<code>{display}</code>"),
+            &format!("🧮 <b>Kalkulator</b>\n\n<code>{display}</code>"),
             Some(build_calc_keyboard()),
         )
         .await;

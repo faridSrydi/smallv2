@@ -1,5 +1,6 @@
 pub mod help_menu;
 pub mod inline;
+pub mod manual_login;
 pub mod notes_ui;
 pub mod pdf_tools;
 pub mod polling;
@@ -7,6 +8,7 @@ pub mod polling;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration as ChronoDuration, Timelike, Utc};
 use chrono_tz::Asia::Jakarta;
+use cilik_auth::AuthManager;
 use cilik_config::AppConfig;
 use cilik_db::AppDatabase;
 use cilik_plugins::manager::is_subscription_expired;
@@ -46,6 +48,7 @@ pub struct BotManager {
     config: Arc<AppConfig>,
     db: AppDatabase,
     clients: ClientManager,
+    auth_mgr: Arc<AuthManager>,
     http: reqwest::Client,
     /// Short 60s dedup window so repeat revokes later ALWAYS still notify the user!
     notified_revoked: Arc<Mutex<HashMap<i64, Instant>>>,
@@ -55,12 +58,18 @@ pub struct BotManager {
     pub(crate) calc_buffers: Arc<DashMap<String, (String, Instant)>>,
     pub(crate) font_texts: Arc<DashMap<i64, (String, Instant)>>,
     pub(crate) note_editor_states: Arc<DashMap<i64, (notes_ui::NoteEditorState, Instant)>>,
+    pub(crate) manual_login_states: Arc<DashMap<i64, (manual_login::ManualLoginState, Instant)>>,
     /// Maps `(owner_uid, bare_chat_id) -> (orig_command_msg_id, ts)` so `Close` deletes original `.help`/`.alive` even after page switches!
     pub(crate) last_inline_orig_msg: Arc<DashMap<(i64, i64), (i32, Instant)>>,
 }
 
 impl BotManager {
-    pub fn new(config: Arc<AppConfig>, db: AppDatabase, clients: ClientManager) -> Result<Self> {
+    pub fn new(
+        config: Arc<AppConfig>,
+        db: AppDatabase,
+        clients: ClientManager,
+        auth_mgr: Arc<AuthManager>,
+    ) -> Result<Self> {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(20))
             .build()
@@ -69,6 +78,7 @@ impl BotManager {
             config,
             db,
             clients,
+            auth_mgr,
             http,
             notified_revoked: Arc::new(Mutex::new(HashMap::new())),
             suit_games: Arc::new(DashMap::new()),
@@ -77,6 +87,7 @@ impl BotManager {
             calc_buffers: Arc::new(DashMap::new()),
             font_texts: Arc::new(DashMap::new()),
             note_editor_states: Arc::new(DashMap::new()),
+            manual_login_states: Arc::new(DashMap::new()),
             last_inline_orig_msg: Arc::new(DashMap::new()),
         })
     }
@@ -311,6 +322,8 @@ impl BotManager {
             .retain(|_, (_, ts)| now.duration_since(*ts) < Duration::from_secs(1800));
         self.note_editor_states
             .retain(|_, (_, ts)| now.duration_since(*ts) < Duration::from_secs(600));
+        self.manual_login_states
+            .retain(|_, (_, ts)| now.duration_since(*ts) < Duration::from_secs(600));
         self.last_inline_orig_msg
             .retain(|_, (_, ts)| now.duration_since(*ts) < Duration::from_secs(1800));
     }
@@ -339,8 +352,8 @@ impl BotManager {
             let remaining_msg = if let Some(dt) = exp.filter(|d| *d > Utc::now()) {
                 let jkt = dt.with_timezone(&Jakarta);
                 format!(
-                    "\n\n✅ <b>Sisa masa aktif Anda tetap aman</b> sampai <code>{} WIB</code>.\n\
-                     Akses <code>/buatbot</code> sudah dibuka otomatis — silakan login ulang via <b>QR Code</b> atau <b>OTP</b> tanpa bayar lagi.",
+                    "\n\nSisa masa aktif Anda tetap aman sampai <code>{} WIB</code>.\n\
+                     Akses <code>/buatbot</code> telah dibuka kembali. Silakan login ulang untuk mengaktifkan userbot.",
                     jkt.format("%d-%B-%Y %H:%M")
                 )
             } else {

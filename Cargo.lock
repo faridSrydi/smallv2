@@ -366,6 +366,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "chrono-tz",
+ "cilik-auth",
  "cilik-config",
  "cilik-db",
  "cilik-plugins",

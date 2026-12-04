@@ -394,7 +394,7 @@ pub const HELP_MODULES: &[HelpModule] = &[
         title: "Tools",
         body_html: "Document for <b>Tools:</b>\n\n\
             <b>Copy Media:</b>\n\
-            <i>Mengambil media/konten public maupun private/restricted dengan pipelined anti-stuck engine.</i>\n\n\
+            <i>Mengambil media atau konten dari chat public maupun restricted.</i>\n\n\
             <b>ᴄᴏᴍᴍᴀɴᴅ:</b>\n\
             • <code>.copy</code> {link} — Salin media/pesan ke chat ini (reply foto = custom thumb).\n\
             • <code>.copyme</code> {link} — Salin ke Saved Messages.\n\
@@ -746,7 +746,7 @@ pub fn build_v1_custom_anim_help(range: usize, back_page: usize, owner_uid: i64)
         • <code>.delanim {nama}</code> — Hapus animasi\n\
         • <code>.listanim</code> — Lihat daftar animasi\n\n\
         <b>Contoh Teks Animasi:</b>\n\
-        <code>Halo semua\nsleep(2)\nAku pakai Cilik SmallUbot v2\nsleep(2)\n🗿🗿🗿</code>\n\n\
+        <code>Halo semua\nsleep(2)\nAku pakai Cilik SmallUbot\nsleep(2)\n🗿🗿🗿</code>\n\n\
         Gunakan <code>*{nama}</code> untuk menjalankan animasi 🔥";
     let markup = json!({
         "inline_keyboard": [

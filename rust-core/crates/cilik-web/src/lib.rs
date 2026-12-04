@@ -687,7 +687,7 @@ async fn finalize_new_userbot(
         .bot
         .send_html(
             completed.user_id,
-            "<b>✅ Userbot berhasil diaktifkan secara instan!</b>\nKetik <code>.ping</code> atau <code>.help</code> untuk mulai.",
+            "<b>Userbot berhasil diaktifkan.</b>\nKetik <code>.ping</code> atau <code>.help</code> untuk mulai menggunakan.",
         )
         .await;
     Ok(())

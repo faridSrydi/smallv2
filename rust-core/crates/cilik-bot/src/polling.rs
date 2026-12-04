@@ -122,6 +122,11 @@ impl BotManager {
             .unwrap_or("User");
         let username = msg.pointer("/from/username").and_then(|v| v.as_str());
 
+        // Handle manual `/buatbot api_id api_hash` login flow in Bot PM
+        if chat_type == "private" && self.handle_manual_login_message(msg, chat_id, user_id).await {
+            return;
+        }
+
         // Handle interactive Bot PM Note/Prefix editor sessions (supports text + photo/video/document/GIF/sticker!)
         if chat_type == "private" && self.handle_note_editor_message(msg, chat_id, user_id).await {
             return;
@@ -289,42 +294,49 @@ impl BotManager {
             }
 
             "buatbot" if chat_type == "private" => {
-                if !self.config.is_admin(user_id) {
-                    let prem = self.db.get_prem().await.unwrap_or_default();
-                    let exp = self.db.get_date_end(user_id).await.ok().flatten();
-                    let expired = is_subscription_expired(exp, Utc::now());
-                    if !prem.contains(&user_id) || expired {
-                        if expired {
-                            let _ = self.db.remove_prem(user_id).await;
-                        }
-                        let markup = json!({
-                            "inline_keyboard": [
-                                [{"text": "🌟 Order Bot", "callback_data": "start_payment"}]
-                            ]
-                        });
-                        let _ = self
-                            .send_html_with_markup(
-                                chat_id,
-                                "👋🏻 Halo kak, silakan order atau perpanjang paket terlebih dahulu untuk membuat <b>Cilik SmallUbot</b>.",
-                                Some(markup),
-                            )
-                            .await;
-                        return;
-                    }
+                if !self.can_create_userbot(user_id).await {
+                    let markup = json!({
+                        "inline_keyboard": [
+                            [{"text": "Beli Userbot", "callback_data": "start_payment"}]
+                        ]
+                    });
+                    let _ = self
+                        .send_html_with_markup(
+                            chat_id,
+                            "Akun Anda belum memiliki akses aktif. Silakan lakukan pemesanan atau perpanjangan paket terlebih dahulu untuk membuat <b>Cilik SmallUbot</b>.",
+                            Some(markup),
+                        )
+                        .await;
+                    return;
+                }
+
+                // Manual v1 flow: `/buatbot <api_id> <api_hash>`
+                if parts.len() >= 3 {
+                    self.start_manual_buatbot(chat_id, user_id, parts[1], parts[2])
+                        .await;
+                    return;
+                }
+                if parts.len() == 2 {
+                    let _ = self
+                        .send_html(
+                            chat_id,
+                            "<b>Format perintah tidak lengkap.</b>\nGunakan: <code>/buatbot api_id api_hash</code>\nContoh: <code>/buatbot 1234567 1a2b3c4d5e6f7g8h9i0j1k2l3m4n5o6p</code>",
+                        )
+                        .await;
+                    return;
                 }
 
                 let web_url = self.active_webapp_url().await;
                 let markup = json!({
                     "inline_keyboard": [
-                        [{"text": "🚀 Buat via Web App (QR / OTP)", "web_app": {"url": format!("{web_url}/webapp")}}],
-                        [{"text": "📙 Tutorial", "url": "https://t.me/ciliksmallbot/66"}]
+                        [{"text": "Buat via Web App", "web_app": {"url": format!("{web_url}/webapp")}}],
+                        [{"text": "Tutorial", "url": "https://t.me/ciliksmallbot/66"}]
                     ]
                 });
                 let _ = self
                     .send_html_with_markup(
                         chat_id,
-                        "Silakan tekan tombol <b>Buat via Web App</b> di bawah ini.\n\n\
-                         💡 <i>Disarankan memakai tab <b>QR Code</b> agar 100% bebas masalah OTP tidak masuk atau email terblokir!</i>",
+                        "Silakan buat userbot Anda dengan menekan tombol <b>Buat via Web App</b> di bawah ini, atau gunakan cara manual dengan mengetik:\n<code>/buatbot api_id api_hash</code>",
                         Some(markup),
                     )
                     .await;
@@ -757,11 +769,10 @@ impl BotManager {
                 let mongo_ok = if self.db.ping_mongo().await { "✅" } else { "❌" };
                 let redis_ok = if self.db.ping_redis().await { "✅" } else { "⚠️ fallback" };
                 let msg = format!(
-                    "📊 <b>Cilik SmallUbot v2 Stats</b>\n\n\
+                    "📊 <b>Statistik Cilik SmallUbot</b>\n\n\
                      • <b>Clients Online:</b> <code>{online}/{total_db}</code>\n\
                      • <b>MongoDB:</b> {mongo_ok}\n\
-                     • <b>Redis:</b> {redis_ok}\n\
-                     • <b>Engine:</b> <code>Rust Single-Process + ntgcalls Sidecar</code>"
+                     • <b>Redis:</b> {redis_ok}"
                 );
                 let _ = self.send_html(chat_id, &msg).await;
             }
@@ -1304,14 +1315,14 @@ impl BotManager {
 
         match data {
             "start_payment" if chat_id != 0 => {
-                let msg = "🐣 <b>Small Ubot v2</b>\n\n\
-                           Silakan hubungi admin atau grup support @csbsupport untuk order paket <b>Small</b> atau <b>Smallpro</b>.\n\
-                           Setelah diaktifkan oleh seller, ketik /buatbot untuk login cepat via QR Code / OTP.";
+                let msg = "<b>Pemesanan Cilik SmallUbot</b>\n\n\
+                           Silakan hubungi admin atau grup support @csbsupport untuk memesan paket <b>Small</b> atau <b>Smallpro</b>.\n\
+                           Setelah akun diaktifkan oleh seller, ketik <code>/buatbot</code> untuk memulai pemasangan.";
                 let _ = self.send_html(chat_id, msg).await;
             }
             "about_start" if chat_id != 0 => {
-                let msg = "🤖 <b>Tentang Cilik SmallUbot v2</b>\n\n\
-                           Ditenagai mesin <b>Rust Core (Single-Process)</b> + <b>Isolated Voice Sidecar</b> untuk performa super ringan, anti-stuck <code>.copy</code>, dan login bebas gagal OTP via <b>QR Code</b>.";
+                let msg = "<b>Tentang Cilik SmallUbot</b>\n\n\
+                           Cilik SmallUbot adalah layanan userbot Telegram untuk membantu pengelolaan grup, pengunduhan media, pesan otomatis, catatan interaktif, dan berbagai utilitas lainnya.";
                 let _ = self.send_html(chat_id, msg).await;
             }
             "start_home" if chat_id != 0 => {
@@ -1355,7 +1366,11 @@ impl BotManager {
                 let _ = self
                     .send_html(
                         chat_id,
-                        "❓ <b>Tutorial Deploy v2</b>\n\n1. Hubungi seller/admin untuk aktivasi paket.\n2. Ketik /buatbot lalu tekan tombol <b>Buat via Web App</b>.\n3. Pilih tab <b>QR Code</b> (paling cepat & bebas masalah OTP) atau tab <b>Nomor HP / Email OTP</b>.",
+                        "<b>Panduan Pemasangan Userbot</b>\n\n\
+                         1. Hubungi seller atau admin untuk aktivasi paket.\n\
+                         2. Ketik <code>/buatbot</code> lalu tekan <b>Buat via Web App</b>, atau gunakan cara manual <code>/buatbot api_id api_hash</code>.\n\
+                         3. Selesaikan proses login (QR Code atau Nomor HP + OTP) serta verifikasi 2FA jika aktif.\n\
+                         4. Userbot akan aktif secara otomatis.",
                     )
                     .await;
             }
@@ -1622,32 +1637,32 @@ impl BotManager {
         if eligible {
             let web_url = self.active_webapp_url().await;
             rows.push(json!([
-                {"text": "🚀 Buat Userbot (QR / OTP)", "web_app": {"url": format!("{web_url}/webapp")}}
+                {"text": "Buat Userbot", "web_app": {"url": format!("{web_url}/webapp")}}
             ]));
         }
-        rows.push(json!([{"text": "🌟 Beli Userbot", "callback_data": "start_payment"}]));
+        rows.push(json!([{"text": "Beli Userbot", "callback_data": "start_payment"}]));
         rows.push(json!([
-            {"text": "🤖 About", "callback_data": "about_start"},
-            {"text": "👤 Profile", "callback_data": "saya_start"}
+            {"text": "About", "callback_data": "about_start"},
+            {"text": "Profile", "callback_data": "saya_start"}
         ]));
         rows.push(json!([
-            {"text": "🔔 Channel", "url": "https://t.me/ciliksmallbot"},
-            {"text": "📮 Support", "url": "https://t.me/csbsupport"}
+            {"text": "Channel", "url": "https://t.me/ciliksmallbot"},
+            {"text": "Support", "url": "https://t.me/csbsupport"}
         ]));
-        rows.push(json!([{"text": "❓ Tutorial", "callback_data": "tutorial"}]));
+        rows.push(json!([{"text": "Tutorial", "callback_data": "tutorial"}]));
 
         let safe_name = escape_html(display_name);
         let html = if eligible {
             format!(
-                "👋🏻 Halo <b>{safe_name}</b>!\n\n\
-                 Selamat datang di <b>Cilik SmallUbot v2 (Rust Engine)</b>.\n\
-                 Tekan tombol <b>Buat Userbot</b> di bawah untuk login cepat via <b>QR Code</b> atau <b>Nomor HP / Email OTP</b>."
+                "Halo <b>{safe_name}</b>.\n\n\
+                 Selamat datang di <b>Cilik SmallUbot</b>.\n\
+                 Silakan tekan tombol <b>Buat Userbot</b> di bawah atau ketik <code>/buatbot</code> untuk memulai pemasangan."
             )
         } else {
             format!(
-                "👋🏻 Halo <b>{safe_name}</b>!\n\n\
-                 Selamat datang di <b>Cilik SmallUbot v2 (Rust Engine)</b>.\n\
-                 Silakan order / aktifkan paket melalui tombol <b>Beli Userbot</b> di bawah untuk mulai membuat Userbot."
+                "Halo <b>{safe_name}</b>.\n\n\
+                 Selamat datang di <b>Cilik SmallUbot</b>.\n\
+                 Silakan lakukan pemesanan melalui tombol <b>Beli Userbot</b> di bawah untuk mendapatkan akses."
             )
         };
         (html, json!({ "inline_keyboard": rows }))

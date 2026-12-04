@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Cilik SmallUbot v2 — Deploy</title>
+  <title>Cilik SmallUbot</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <style>
     :root {
@@ -59,8 +59,8 @@
 </head>
 <body>
   <div class="card">
-    <h2>Cilik SmallUbot v2</h2>
-    <p class="sub">Deploy Userbot Cepat • Anti-Gagal OTP</p>
+    <h2>Cilik SmallUbot</h2>
+    <p class="sub">Pemasangan Userbot</p>
 
     <div class="badge-box" id="userInfoBox">
       <span id="planLabel">Memeriksa akses...</span>
@@ -68,17 +68,17 @@
     </div>
 
     <div class="tabs">
-      <button class="tab active" id="tabQr" onclick="switchTab('qr')">📷 QR Code (Disarankan)</button>
-      <button class="tab" id="tabPhone" onclick="switchTab('phone')">📱 Nomor HP / Email</button>
+      <button class="tab active" id="tabQr" onclick="switchTab('qr')">QR Code</button>
+      <button class="tab" id="tabPhone" onclick="switchTab('phone')">Nomor HP / OTP</button>
     </div>
 
     <!-- TAB 1: QR CODE LOGIN -->
     <div id="panelQr">
       <p class="sub" style="margin-bottom:8px;">
-        Bebas masalah OTP tidak masuk / SMS blokir / Email! Buka <b>Telegram → Settings → Devices → Link Desktop Device</b> lalu scan QR di bawah.
+        Buka <b>Telegram → Settings → Devices → Link Desktop Device</b> lalu pindai kode QR di bawah.
       </p>
       <div id="qrBox" class="qr-wrap hidden"><img id="qrImg" alt="QR Login" /></div>
-      <button class="btn" id="btnStartQr" onclick="startQr()">Buat QR Code Login</button>
+      <button class="btn" id="btnStartQr" onclick="startQr()">Buat Kode QR</button>
     </div>
 
     <!-- TAB 2: PHONE / EMAIL OTP LOGIN -->
@@ -97,12 +97,12 @@
         <button class="btn secondary" onclick="verifySetupEmail()">Verifikasi Email & Lanjut</button>
       </div>
 
-      <!-- OTP Entry Step (Inside WebApp — NEVER expires via Telegram anti-scam!) -->
+      <!-- OTP Entry Step -->
       <div id="otpStep" class="hidden">
-        <label>Masukkan Kode OTP (aman diketik di sini tanpa spasi)</label>
+        <label>Masukkan Kode OTP</label>
         <input id="otpInput" type="text" inputmode="numeric" placeholder="12345" />
         <button class="btn" onclick="verifyOtp()">Verifikasi OTP</button>
-        <button class="btn secondary" id="btnResend" onclick="resendOtp()">🔄 Kirim Ulang OTP (SMS / Jalur Lain)</button>
+        <button class="btn secondary" id="btnResend" onclick="resendOtp()">Kirim Ulang OTP</button>
       </div>
     </div>
 

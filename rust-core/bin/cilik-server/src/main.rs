@@ -61,6 +61,7 @@ async fn main() -> Result<()> {
         Arc::clone(&config),
         db.clone(),
         client_manager.clone(),
+        Arc::clone(&auth_mgr),
     )?;
 
     let shutdown = CancellationToken::new();
