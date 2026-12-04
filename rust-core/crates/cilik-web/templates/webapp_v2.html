@@ -27,7 +27,16 @@
     .badge-box {
       background: rgba(15,23,42,.55); border: 1px dashed var(--border);
       border-radius: 12px; padding: 12px 14px; margin-bottom: 18px; font-size: 13px;
-      display: flex; justify-content: space-between;
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .info-row {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    }
+    .info-key { color: var(--muted); }
+    .info-val { font-weight: 600; color: var(--text); text-align: right; word-break: break-word; }
+    .info-divider {
+      border-top: 1px solid rgba(51,65,85,.7); padding-top: 6px; margin-top: 2px;
+      display: flex; justify-content: space-between; align-items: center;
     }
     .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 16px; }
     .tab {
@@ -63,26 +72,27 @@
     <p class="sub">Pemasangan Userbot</p>
 
     <div class="badge-box" id="userInfoBox">
-      <span id="planLabel">Memeriksa akses...</span>
-      <span id="expiryLabel">...</span>
+      <div class="info-row">
+        <span class="info-key">Nama</span>
+        <span class="info-val" id="nameLabel">Memuat...</span>
+      </div>
+      <div class="info-row">
+        <span class="info-key">ID</span>
+        <span class="info-val" id="idLabel">-</span>
+      </div>
+      <div class="info-divider">
+        <span id="planLabel">Plan: -</span>
+        <span id="expiryLabel">Exp: -</span>
+      </div>
     </div>
 
     <div class="tabs">
-      <button class="tab active" id="tabQr" onclick="switchTab('qr')">QR Code</button>
-      <button class="tab" id="tabPhone" onclick="switchTab('phone')">Nomor HP / OTP</button>
+      <button class="tab active" id="tabPhone" onclick="switchTab('phone')">Nomor HP / OTP</button>
+      <button class="tab" id="tabQr" onclick="switchTab('qr')">QR Code</button>
     </div>
 
-    <!-- TAB 1: QR CODE LOGIN -->
-    <div id="panelQr">
-      <p class="sub" style="margin-bottom:8px;">
-        Buka <b>Telegram → Settings → Devices → Link Desktop Device</b> lalu pindai kode QR di bawah.
-      </p>
-      <div id="qrBox" class="qr-wrap hidden"><img id="qrImg" alt="QR Login" /></div>
-      <button class="btn" id="btnStartQr" onclick="startQr()">Buat Kode QR</button>
-    </div>
-
-    <!-- TAB 2: PHONE / EMAIL OTP LOGIN -->
-    <div id="panelPhone" class="hidden">
+    <!-- TAB 1: PHONE / EMAIL OTP LOGIN -->
+    <div id="panelPhone">
       <label>Nomor Telegram (contoh: 0812xxxx atau +62812xxxx)</label>
       <input id="phoneInput" type="tel" placeholder="+6281234567890" />
       <button class="btn" id="btnSendOtp" onclick="sendOtp()">Kirim Kode OTP</button>
@@ -104,6 +114,15 @@
         <button class="btn" onclick="verifyOtp()">Verifikasi OTP</button>
         <button class="btn secondary" id="btnResend" onclick="resendOtp()">Kirim Ulang OTP</button>
       </div>
+    </div>
+
+    <!-- TAB 2: QR CODE LOGIN -->
+    <div id="panelQr" class="hidden">
+      <p class="sub" style="margin-bottom:8px;">
+        Buka <b>Telegram → Settings → Devices → Link Desktop Device</b> lalu pindai kode QR di bawah.
+      </p>
+      <div id="qrBox" class="qr-wrap hidden"><img id="qrImg" alt="QR Login" /></div>
+      <button class="btn" id="btnStartQr" onclick="startQr()">Buat Kode QR</button>
     </div>
 
     <!-- SHARED 2FA STEP -->
@@ -148,9 +167,12 @@
 
     async function loadUserInfo() {
       const r = await postJson("/api/webapp/user_info", {});
+      if (r.name) document.getElementById("nameLabel").textContent = r.name;
+      if (r.user_id) document.getElementById("idLabel").textContent = String(r.user_id);
       if (!r.success) {
+        if (!r.name) document.getElementById("nameLabel").textContent = "-";
         document.getElementById("planLabel").textContent = "Akses Belum Aktif";
-        document.getElementById("expiryLabel").textContent = "-";
+        document.getElementById("expiryLabel").textContent = "Exp: -";
         showStatus(r.message, "err");
         return;
       }
@@ -184,7 +206,7 @@
         showStatus("Scan berhasil! Masukkan kata sandi 2FA Anda.");
       } else if (d.status === "authorized") {
         clearInterval(qrTimer);
-        showStatus("✅ Login berhasil! Userbot Anda langsung aktif dalam hitungan detik.", "ok");
+        showStatus("Login berhasil. Userbot Anda telah diaktifkan.", "ok");
       }
     }
 
@@ -238,9 +260,9 @@
       if (!r.success) return showStatus(r.message, "err");
       if (r.data.status === "password_required") {
         document.getElementById("twoFaStep").classList.remove("hidden");
-        showStatus("🔐 Akun menggunakan 2FA. Silakan masukkan password 2FA Anda.");
+        showStatus("Akun menggunakan verifikasi dua langkah (2FA). Silakan masukkan kata sandi 2FA Anda.");
       } else if (r.data.status === "authorized") {
-        showStatus("✅ Userbot berhasil diaktifkan secara instan!", "ok");
+        showStatus("Userbot berhasil diaktifkan.", "ok");
       }
     }
 
@@ -249,7 +271,7 @@
       showStatus("Memverifikasi 2FA...");
       const r = await postJson("/api/webapp/2fa/verify", { password });
       if (!r.success) return showStatus(r.message, "err");
-      showStatus("✅ 2FA valid! Userbot Anda langsung aktif.", "ok");
+      showStatus("Verifikasi berhasil. Userbot Anda telah diaktifkan.", "ok");
     }
 
     loadUserInfo();

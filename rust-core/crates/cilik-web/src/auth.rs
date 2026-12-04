@@ -63,7 +63,25 @@ pub fn is_admin_request(headers: &HeaderMap, expected_username: &str, secret: &s
 pub struct TelegramWebAppUser {
     pub id: i64,
     pub first_name: Option<String>,
+    pub last_name: Option<String>,
     pub username: Option<String>,
+}
+
+impl TelegramWebAppUser {
+    pub fn full_name(&self) -> String {
+        let first = self.first_name.as_deref().unwrap_or("").trim();
+        let last = self.last_name.as_deref().unwrap_or("").trim();
+        match (first.is_empty(), last.is_empty()) {
+            (false, false) => format!("{first} {last}"),
+            (false, true) => first.to_string(),
+            (true, false) => last.to_string(),
+            (true, true) => self
+                .username
+                .as_deref()
+                .map(|u| format!("@{u}"))
+                .unwrap_or_else(|| "User".to_string()),
+        }
+    }
 }
 
 /// Cryptographically verify `Telegram.WebApp.initData` using HMAC-SHA256 per Telegram Bot API spec.

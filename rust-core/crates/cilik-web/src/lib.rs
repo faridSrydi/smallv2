@@ -697,10 +697,21 @@ async fn api_webapp_user_info(
     State(st): State<WebState>,
     Json(req): Json<WebAppInitReq>,
 ) -> Json<Value> {
-    let uid = match verify_premium_webapp_user(&st, &req.init_data).await {
-        Ok(id) => id,
-        Err(msg) => return Json(json!({ "success": false, "message": msg })),
+    let tg_user = match verify_telegram_webapp_init_data(&req.init_data, &st.config.bot_token, 3600) {
+        Ok(u) => u,
+        Err(e) => return Json(json!({ "success": false, "message": e.to_string() })),
     };
+    let full_name = tg_user.full_name();
+    let uid = tg_user.id;
+
+    if let Err(msg) = verify_premium_webapp_user(&st, &req.init_data).await {
+        return Json(json!({
+            "success": false,
+            "user_id": uid,
+            "name": full_name,
+            "message": msg
+        }));
+    }
 
     let expiry = st
         .db
@@ -715,6 +726,7 @@ async fn api_webapp_user_info(
     Json(json!({
         "success": true,
         "user_id": uid,
+        "name": full_name,
         "plan": plan.to_uppercase(),
         "expiry": expiry
     }))
