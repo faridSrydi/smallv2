@@ -1324,7 +1324,7 @@
 
     async function executeClientAction(userId, action) {
         try {
-            const fd = new FormData();
+            const fd = new URLSearchParams();
             fd.append('user_id', userId);
             fd.append('action', action);
             const res = await fetch('/api/clients/action', { method: 'POST', body: fd });
@@ -1418,7 +1418,7 @@
         const userId = document.getElementById('expiry-user-id').value;
         const expiry = document.getElementById('expiry-date-input').value;
         try {
-            const fd = new FormData();
+            const fd = new URLSearchParams();
             fd.append('user_id', userId);
             fd.append('expiry_date', expiry);
             const res = await fetch('/api/clients/expiry', { method: 'POST', body: fd });
@@ -1445,7 +1445,7 @@
         const session = document.getElementById('new_session').value;
         
         try {
-            const fd = new FormData();
+            const fd = new URLSearchParams();
             fd.append('user_id', userId);
             fd.append('api_id', apiId);
             fd.append('api_hash', apiHash);
@@ -1540,7 +1540,7 @@
 
     async function executeDeleteSuggestion(id) {
         try {
-            const fd = new FormData();
+            const fd = new URLSearchParams();
             fd.append('id', id);
             const res = await fetch('/api/suggestions/delete', { method: 'POST', body: fd });
             const data = await res.json();
@@ -1580,7 +1580,7 @@
         const replyText = document.getElementById('reply-message-input').value;
         
         try {
-            const fd = new FormData();
+            const fd = new URLSearchParams();
             fd.append('saran_id', saranId);
             fd.append('user_id', userId);
             fd.append('reply_text', replyText);
@@ -1604,7 +1604,7 @@
         const bcType = document.querySelector('input[name="bc_type"]:checked').value;
         const text = document.getElementById('bc_message').value;
         try {
-            const fd = new FormData();
+            const fd = new URLSearchParams();
             fd.append('type', bcType);
             fd.append('text', text);
             const res = await fetch('/api/broadcast', { method: 'POST', body: fd });

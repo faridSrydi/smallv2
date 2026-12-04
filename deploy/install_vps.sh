@@ -150,10 +150,12 @@ case "\${1:-help}" in
     chmod +x /opt/cilik-v2/bin/cilik-server.tmp
     mv -f /opt/cilik-v2/bin/cilik-server.tmp /opt/cilik-v2/bin/cilik-server
     chown cilik:cilik /opt/cilik-v2/bin/cilik-server
-    echo "🔄 Memperbarui vc-sidecar (app.py & manager.py)..."
+    echo "🔄 Memperbarui vc-sidecar & templates..."
     curl -fsSL "https://raw.githubusercontent.com/\${REPO}/main/vc-sidecar/app.py" -o /opt/cilik-v2/vc-sidecar/app.py || true
     curl -fsSL "https://raw.githubusercontent.com/\${REPO}/main/vc-sidecar/manager.py" -o /opt/cilik-v2/vc-sidecar/manager.py || true
-    chown -R cilik:cilik /opt/cilik-v2/vc-sidecar/app.py /opt/cilik-v2/vc-sidecar/manager.py 2>/dev/null || true
+    curl -fsSL "https://raw.githubusercontent.com/\${REPO}/main/templates/login.html" -o /opt/cilik-v2/templates/login.html || true
+    curl -fsSL "https://raw.githubusercontent.com/\${REPO}/main/templates/dashboard.html" -o /opt/cilik-v2/templates/dashboard.html || true
+    chown -R cilik:cilik /opt/cilik-v2/vc-sidecar/app.py /opt/cilik-v2/vc-sidecar/manager.py /opt/cilik-v2/templates/ 2>/dev/null || true
     systemctl restart cilik-vc cilik-server
     echo "✅ Update selesai & Cilik v2 sudah jalan kembali!"
     ;;
