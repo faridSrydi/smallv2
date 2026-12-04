@@ -88,7 +88,24 @@ impl<'a> CommandContext<'a> {
         let Some(dest) = self.current_peer_ref().await else {
             return false;
         };
-        send_inline_to_peer(self.mgr, self.client, self.user_id, dest, query).await
+        send_inline_to_peer_with_reply(self.mgr, self.client, self.user_id, dest, query, None).await
+    }
+
+    /// Same as [`Self::send_inline_bot_query`], but sends the inline bot result as a reply to `self.msg`
+    /// (matching v1 `reply_to_message_id=message.id` on `.help`, `.menu`, `.alive`, `.get`, etc.).
+    pub async fn send_inline_bot_query_reply(&self, query: &str) -> bool {
+        let Some(dest) = self.current_peer_ref().await else {
+            return false;
+        };
+        send_inline_to_peer_with_reply(
+            self.mgr,
+            self.client,
+            self.user_id,
+            dest,
+            query,
+            Some(self.msg.id()),
+        )
+        .await
     }
 
     /// Client-level cancellation token so long-running commands stop immediately on hot-remove / expiry.
@@ -195,6 +212,22 @@ pub async fn send_inline_to_peer(
     dest: PeerRef,
     query: &str,
 ) -> bool {
+    send_inline_to_peer_with_reply(mgr, client, owner_uid, dest, query, None).await
+}
+
+/// Same as [`send_inline_to_peer`], with optional `reply_to_msg_id` so inline cards (`.help`, `.menu`, `.alive`)
+/// reply directly to the command message just like `.ping` and v1!
+pub async fn send_inline_to_peer_with_reply(
+    mgr: &ClientManager,
+    client: &Client,
+    owner_uid: i64,
+    dest: PeerRef,
+    query: &str,
+    reply_to_msg_id: Option<i32>,
+) -> bool {
+    use grammers_tl_types as tl;
+    use rand::Rng;
+
     let clean = mgr.config().username_bot.trim().trim_start_matches('@');
     if clean.is_empty() {
         return false;
@@ -216,16 +249,74 @@ pub async fn send_inline_to_peer(
 
     mgr.cache_inline_peer(owner_uid, peer_id_to_bot_api_id(dest.id), dest);
 
-    let mut iter = client.inline_query(bot_ref, &safe_query).peer(dest);
-    match iter.next().await {
-        Ok(Some(result)) => result.send(dest).await.is_ok(),
-        Ok(None) => false,
+    let bot_results = match client
+        .invoke(&tl::functions::messages::GetInlineBotResults {
+            bot: bot_ref.into(),
+            peer: dest.into(),
+            geo_point: None,
+            query: safe_query,
+            offset: String::new(),
+        })
+        .await
+    {
+        Ok(tl::enums::messages::BotResults::Results(r)) => r,
         Err(_) => {
             // Invalidate cached bot PeerRef once in case access_hash rotated
             mgr.clear_cached_inline_bot(owner_uid);
-            false
+            return false;
         }
+    };
+
+    let Some(first) = bot_results.results.first() else {
+        return false;
+    };
+    let result_id = match first {
+        tl::enums::BotInlineResult::Result(r) => r.id.clone(),
+        tl::enums::BotInlineResult::BotInlineMediaResult(r) => r.id.clone(),
+    };
+
+    let build_req = |reply_id: Option<i32>| -> tl::functions::messages::SendInlineBotResult {
+        let random_id: i64 = rand::rng().random();
+        let reply_to = reply_id.map(|mid| {
+            tl::types::InputReplyToMessage {
+                reply_to_msg_id: mid,
+                top_msg_id: None,
+                reply_to_peer_id: None,
+                quote_text: None,
+                quote_entities: None,
+                quote_offset: None,
+                monoforum_peer_id: None,
+                todo_item_id: None,
+                poll_option: None,
+                quote_rich: None,
+            }
+            .into()
+        });
+        tl::functions::messages::SendInlineBotResult {
+            silent: false,
+            background: false,
+            clear_draft: false,
+            hide_via: false,
+            peer: dest.into(),
+            reply_to,
+            random_id,
+            query_id: bot_results.query_id,
+            id: result_id.clone(),
+            schedule_date: None,
+            send_as: None,
+            quick_reply_shortcut: None,
+            allow_paid_stars: None,
+        }
+    };
+
+    if client.invoke(&build_req(reply_to_msg_id)).await.is_ok() {
+        return true;
     }
+    if reply_to_msg_id.is_some() {
+        // Fallback without reply_to in case original message was deleted concurrently
+        return client.invoke(&build_req(None)).await.is_ok();
+    }
+    false
 }
 
 /// Convert `grammers` `PeerId` to Bot-API / Pyrogram-style signed chat ID (`-100...` for channels).

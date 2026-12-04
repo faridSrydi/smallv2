@@ -306,7 +306,7 @@ pub async fn cmd_alive(ctx: &CommandContext<'_>) {
         ctx.user_id,
         ctx.chat_id_signed()
     );
-    if ctx.send_inline_bot_query(&query).await {
+    if ctx.send_inline_bot_query_reply(&query).await {
         return;
     }
     let status = if ctx.user_id == ctx.mgr.config().owner_id {
@@ -386,7 +386,7 @@ pub async fn cmd_help(ctx: &CommandContext<'_>) {
         ctx.user_id,
         ctx.chat_id_signed()
     );
-    if ctx.send_inline_bot_query(&inline_q).await {
+    if ctx.send_inline_bot_query_reply(&inline_q).await {
         return;
     }
 

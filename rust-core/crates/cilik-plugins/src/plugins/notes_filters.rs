@@ -355,7 +355,12 @@ pub async fn cmd_get_note(ctx: &CommandContext<'_>, silent: bool) {
             safe_peer_uname,
             safe_peer_name
         );
-        if ctx.send_inline_bot_query(&inline_q).await {
+        let sent = if silent {
+            ctx.send_inline_bot_query(&inline_q).await
+        } else {
+            ctx.send_inline_bot_query_reply(&inline_q).await
+        };
+        if sent {
             if silent {
                 let _ = ctx.msg.delete().await;
             }
@@ -593,7 +598,7 @@ pub async fn cmd_list_sudo(ctx: &CommandContext<'_>) {
 /// Interactive Markdown / HTML + Button formatting guide via inline bot (with HTML fallback).
 pub async fn cmd_mdhelp(ctx: &CommandContext<'_>) {
     let query = format!("markdown_help {} {} {}", ctx.user_id, ctx.msg.id(), ctx.chat_id_signed());
-    if ctx.send_inline_bot_query(&query).await {
+    if ctx.send_inline_bot_query_reply(&query).await {
         return;
     }
     ctx.reply_html(
