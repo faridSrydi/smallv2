@@ -252,28 +252,7 @@ impl BotManager {
                     }
                 }
 
-                let web_url = self.active_webapp_url().await;
-                let markup = json!({
-                    "inline_keyboard": [
-                        [{"text": "🚀 Buat Userbot (QR / OTP)", "web_app": {"url": format!("{web_url}/webapp")}}],
-                        [{"text": "🌟 Beli Userbot", "callback_data": "start_payment"}],
-                        [
-                            {"text": "🤖 About", "callback_data": "about_start"},
-                            {"text": "👤 Profile", "callback_data": "saya_start"}
-                        ],
-                        [
-                            {"text": "🔔 Channel", "url": "https://t.me/ciliksmallbot"},
-                            {"text": "📮 Support", "url": "https://t.me/csbsupport"}
-                        ],
-                        [{"text": "❓ Tutorial", "callback_data": "tutorial"}]
-                    ]
-                });
-                let safe_name = escape_html(first_name);
-                let html = format!(
-                    "👋🏻 Halo <b>{safe_name}</b>!\n\n\
-                     Selamat datang di <b>Cilik SmallUbot v2 (Rust Engine)</b>.\n\
-                     Tekan tombol <b>Buat Userbot</b> di bawah untuk login cepat via <b>QR Code</b> atau <b>Nomor HP / Email OTP</b>."
-                );
+                let (html, markup) = self.build_start_menu(user_id, first_name).await;
                 let _ = self.send_html_with_markup(chat_id, &html, Some(markup)).await;
             }
 
@@ -1336,28 +1315,7 @@ impl BotManager {
                 let _ = self.send_html(chat_id, msg).await;
             }
             "start_home" if chat_id != 0 => {
-                let web_url = self.active_webapp_url().await;
-                let markup = json!({
-                    "inline_keyboard": [
-                        [{"text": "🚀 Buat Userbot (QR / OTP)", "web_app": {"url": format!("{web_url}/webapp")}}],
-                        [{"text": "🌟 Beli Userbot", "callback_data": "start_payment"}],
-                        [
-                            {"text": "🤖 About", "callback_data": "about_start"},
-                            {"text": "👤 Profile", "callback_data": "saya_start"}
-                        ],
-                        [
-                            {"text": "🔔 Channel", "url": "https://t.me/ciliksmallbot"},
-                            {"text": "📮 Support", "url": "https://t.me/csbsupport"}
-                        ],
-                        [{"text": "❓ Tutorial", "callback_data": "tutorial"}]
-                    ]
-                });
-                let safe_name = escape_html(actor_name);
-                let html = format!(
-                    "👋🏻 Halo <b>{safe_name}</b>!\n\n\
-                     Selamat datang di <b>Cilik SmallUbot v2 (Rust Engine)</b>.\n\
-                     Tekan tombol <b>Buat Userbot</b> di bawah untuk login cepat via <b>QR Code</b> atau <b>Nomor HP / Email OTP</b>."
-                );
+                let (html, markup) = self.build_start_menu(actor_id, actor_name).await;
                 self.edit_target_html(&target, &html, Some(markup)).await;
             }
             "saya_start" if chat_id != 0 => {
@@ -1639,6 +1597,60 @@ impl BotManager {
         }
 
         Err("Berikan <code>@username</code>, <code>user_id</code>, atau balas pesan user.".to_string())
+    }
+
+    /// Returns `true` only if the user is an Admin/Owner OR is registered (`prem`) AND has an unexpired `date_end`.
+    async fn can_create_userbot(&self, user_id: i64) -> bool {
+        if self.config.is_admin(user_id) {
+            return true;
+        }
+        let prem = self.db.get_prem().await.unwrap_or_default();
+        let exp = self.db.get_date_end(user_id).await.ok().flatten();
+        let expired = is_subscription_expired(exp, Utc::now());
+        if expired {
+            if prem.contains(&user_id) {
+                let _ = self.db.remove_prem(user_id).await;
+            }
+            return false;
+        }
+        prem.contains(&user_id)
+    }
+
+    async fn build_start_menu(&self, user_id: i64, display_name: &str) -> (String, Value) {
+        let eligible = self.can_create_userbot(user_id).await;
+        let mut rows: Vec<Value> = Vec::new();
+        if eligible {
+            let web_url = self.active_webapp_url().await;
+            rows.push(json!([
+                {"text": "🚀 Buat Userbot (QR / OTP)", "web_app": {"url": format!("{web_url}/webapp")}}
+            ]));
+        }
+        rows.push(json!([{"text": "🌟 Beli Userbot", "callback_data": "start_payment"}]));
+        rows.push(json!([
+            {"text": "🤖 About", "callback_data": "about_start"},
+            {"text": "👤 Profile", "callback_data": "saya_start"}
+        ]));
+        rows.push(json!([
+            {"text": "🔔 Channel", "url": "https://t.me/ciliksmallbot"},
+            {"text": "📮 Support", "url": "https://t.me/csbsupport"}
+        ]));
+        rows.push(json!([{"text": "❓ Tutorial", "callback_data": "tutorial"}]));
+
+        let safe_name = escape_html(display_name);
+        let html = if eligible {
+            format!(
+                "👋🏻 Halo <b>{safe_name}</b>!\n\n\
+                 Selamat datang di <b>Cilik SmallUbot v2 (Rust Engine)</b>.\n\
+                 Tekan tombol <b>Buat Userbot</b> di bawah untuk login cepat via <b>QR Code</b> atau <b>Nomor HP / Email OTP</b>."
+            )
+        } else {
+            format!(
+                "👋🏻 Halo <b>{safe_name}</b>!\n\n\
+                 Selamat datang di <b>Cilik SmallUbot v2 (Rust Engine)</b>.\n\
+                 Silakan order / aktifkan paket melalui tombol <b>Beli Userbot</b> di bawah untuk mulai membuat Userbot."
+            )
+        };
+        (html, json!({ "inline_keyboard": rows }))
     }
 
     async fn active_webapp_url(&self) -> String {

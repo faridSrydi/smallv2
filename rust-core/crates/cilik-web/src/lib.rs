@@ -646,7 +646,18 @@ async fn verify_premium_webapp_user(st: &WebState, init_data: &str) -> Result<i6
     Ok(user.id)
 }
 
-async fn finalize_new_userbot(st: &WebState, completed: CompletedAuth) -> Result<(), String> {
+async fn finalize_new_userbot(
+    st: &WebState,
+    requester_uid: i64,
+    completed: CompletedAuth,
+) -> Result<(), String> {
+    if !st.config.is_admin(requester_uid) && completed.user_id != requester_uid {
+        return Err(
+            "Akun Telegram yang di-login tidak cocok dengan akun yang membuka bot! Harap login menggunakan akun Anda sendiri yang sudah terdaftar."
+                .to_string(),
+        );
+    }
+
     st.db
         .add_ubot(
             completed.user_id,
@@ -736,7 +747,7 @@ async fn api_webapp_qr_poll(
     };
 
     match st.auth_mgr.poll_qr_login(uid).await {
-        Ok((outcome, Some(completed))) => match finalize_new_userbot(&st, completed).await {
+        Ok((outcome, Some(completed))) => match finalize_new_userbot(&st, uid, completed).await {
             Ok(_) => Json(json!({ "success": true, "data": outcome })),
             Err(e) => Json(json!({ "success": false, "message": e })),
         },
@@ -821,7 +832,7 @@ async fn api_webapp_otp_verify(
     };
 
     match st.auth_mgr.verify_otp_code(uid, &req.code).await {
-        Ok((outcome, Some(completed))) => match finalize_new_userbot(&st, completed).await {
+        Ok((outcome, Some(completed))) => match finalize_new_userbot(&st, uid, completed).await {
             Ok(_) => Json(json!({ "success": true, "data": outcome })),
             Err(e) => Json(json!({ "success": false, "message": e })),
         },
@@ -840,7 +851,7 @@ async fn api_webapp_2fa_verify(
     };
 
     match st.auth_mgr.verify_2fa_password(uid, &req.password).await {
-        Ok((outcome, completed)) => match finalize_new_userbot(&st, completed).await {
+        Ok((outcome, completed)) => match finalize_new_userbot(&st, uid, completed).await {
             Ok(_) => Json(json!({ "success": true, "data": outcome })),
             Err(e) => Json(json!({ "success": false, "message": e })),
         },
