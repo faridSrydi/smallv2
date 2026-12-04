@@ -349,18 +349,21 @@ impl BotManager {
                         .await;
                     return;
                 }
-                // Support: `/small <@username|user_id> <1-12>` OR reply to user with `/small <1-12>`
+                let incoming_msg_id = msg.get("message_id").and_then(|v| v.as_i64());
+                // Support: `/small <@username|user_id> <1-12>` (or replying to a user with `/small <1-12>`)
                 let (target_res, months_arg) = if parts.len() == 2 && msg.pointer("/reply_to_message/from/id").is_some() {
                     (self.resolve_target_user(msg, None).await, parts.get(1).copied())
                 } else if parts.len() >= 3 {
                     (self.resolve_target_user(msg, Some(parts[1])).await, parts.get(2).copied())
                 } else {
                     let _ = self
-                        .send_html(
+                        .send_html_reply_with_markup(
                             chat_id,
+                            incoming_msg_id,
                             &format!(
-                                "Usage: <code>/{cmd} &lt;@username|user_id&gt; &lt;1-12 bulan&gt;</code>\nAtau balas pesan user dengan <code>/{cmd} &lt;1-12&gt;</code>."
+                                "Usage: <code>/{cmd} &lt;@username|user_id&gt; &lt;1-12 bulan&gt;</code>"
                             ),
+                            None,
                         )
                         .await;
                     return;
@@ -368,13 +371,20 @@ impl BotManager {
                 let (target_uid, target_label) = match target_res {
                     Ok(v) => v,
                     Err(err_html) => {
-                        let _ = self.send_html(chat_id, &format!("❌ {err_html}")).await;
+                        let _ = self
+                            .send_html_reply_with_markup(chat_id, incoming_msg_id, &format!("❌ {err_html}"), None)
+                            .await;
                         return;
                     }
                 };
                 let Some(months) = months_arg.and_then(|s| s.parse::<i64>().ok()) else {
                     let _ = self
-                        .send_html(chat_id, "❌ Durasi paket harus angka 1–12 bulan.")
+                        .send_html_reply_with_markup(
+                            chat_id,
+                            incoming_msg_id,
+                            "❌ Durasi paket harus angka 1–12 bulan.",
+                            None,
+                        )
                         .await;
                     return;
                 };
@@ -388,7 +398,9 @@ impl BotManager {
                             .as_deref()
                             .map(|n| format!("\nUser: <b>{}</b>", escape_html(n)))
                             .unwrap_or_default();
-                        let full_reply = format!("{reply}{user_line}");
+                        let bot_uname = self.config.username_bot.trim().trim_start_matches('@');
+                        let bot_tag = if bot_uname.is_empty() { "smallubot" } else { bot_uname };
+                        let full_reply = format!("{reply}{user_line}\n\nBuat di @{bot_tag}");
                         let markup = json!({
                             "inline_keyboard": [[{
                                 "text": "👤 User",
@@ -396,7 +408,7 @@ impl BotManager {
                             }]]
                         });
                         let _ = self
-                            .send_html_with_markup(chat_id, &full_reply, Some(markup))
+                            .send_html_reply_with_markup(chat_id, incoming_msg_id, &full_reply, Some(markup))
                             .await;
                         if self.config.logs_database_ubot != 0 {
                             let safe_seller = escape_html(first_name);
@@ -408,7 +420,9 @@ impl BotManager {
                         }
                     }
                     Err(e) => {
-                        let _ = self.send_html(chat_id, &format!("❌ {e}")).await;
+                        let _ = self
+                            .send_html_reply_with_markup(chat_id, incoming_msg_id, &format!("❌ {e}"), None)
+                            .await;
                     }
                 }
             }
@@ -1702,12 +1716,26 @@ impl BotManager {
         html: &str,
         reply_markup: Option<Value>,
     ) -> anyhow::Result<()> {
+        self.send_html_reply_with_markup(chat_id, None, html, reply_markup)
+            .await
+    }
+
+    pub async fn send_html_reply_with_markup(
+        &self,
+        chat_id: i64,
+        reply_to_message_id: Option<i64>,
+        html: &str,
+        reply_markup: Option<Value>,
+    ) -> anyhow::Result<()> {
         let mut payload = json!({
             "chat_id": chat_id,
             "text": html,
             "parse_mode": "HTML",
             "disable_web_page_preview": true
         });
+        if let Some(mid) = reply_to_message_id {
+            payload["reply_to_message_id"] = json!(mid);
+        }
         if let Some(rm) = reply_markup {
             payload["reply_markup"] = rm;
         }
