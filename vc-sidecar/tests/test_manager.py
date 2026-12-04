@@ -67,23 +67,37 @@ class TestVoiceCallManager(unittest.IsolatedAsyncioTestCase):
             await mgr.create_call(user_id=1001, chat_id=-100999, media_path="/does/not/exist.mp3")
 
     async def test_ntgcalls_v2_signatures_and_relative_resources_path(self):
+        import asyncio
+
         class FakeNTgCallsV2:
             def __init__(self):
                 self.streams = {}
                 self.connected = {}
                 self.stopped = []
 
-            async def create_call(self, chat_id):
-                return '{"ufrag":"v2","pwd":"ok","ssrc":999}'
+            def create_call(self, chat_id):
+                # Real ntgcalls 2.x returns an asyncio.Future (NOT a coroutine!)
+                fut = asyncio.get_running_loop().create_future()
+                fut.set_result('{"ufrag":"v2","pwd":"ok","ssrc":999}')
+                return fut
 
-            async def set_stream_sources(self, chat_id, mode, media_desc):
+            def set_stream_sources(self, chat_id, mode, media_desc):
                 self.streams[chat_id] = (mode, media_desc)
+                fut = asyncio.get_running_loop().create_future()
+                fut.set_result(None)
+                return fut
 
-            async def connect(self, chat_id, params_json, is_presentation):
+            def connect(self, chat_id, params_json, is_presentation):
                 self.connected[chat_id] = (params_json, is_presentation)
+                fut = asyncio.get_running_loop().create_future()
+                fut.set_result(None)
+                return fut
 
-            async def stop(self, chat_id):
+            def stop(self, chat_id):
                 self.stopped.append(chat_id)
+                fut = asyncio.get_running_loop().create_future()
+                fut.set_result(None)
+                return fut
 
         inst = FakeNTgCallsV2()
         mgr = VoiceCallManager(factory=lambda: inst, media_builder=lambda p: f"v2stream:{p}")

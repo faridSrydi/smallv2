@@ -9,6 +9,8 @@ guaranteeing 0% risk of AUTH_KEY_DUPLICATED and full crash isolation from the Ru
 from __future__ import annotations
 
 import asyncio
+import inspect
+import json
 import logging
 import os
 import tempfile
@@ -96,6 +98,13 @@ def _build_media_description(media_path: str) -> Any:
         return media_path
 
 
+async def _maybe_await(val: Any) -> Any:
+    """Await any awaitable (Python coroutine, asyncio.Future, or ntgcalls C++ Future)."""
+    if inspect.isawaitable(val):
+        return await val
+    return val
+
+
 async def _apply_stream_sources(engine: Any, chat_id: int, media_desc: Any) -> None:
     """Attach/swap audio stream on an existing call across ntgcalls 2.x and 1.x."""
     if hasattr(engine, "set_stream_sources"):
@@ -104,19 +113,13 @@ async def _apply_stream_sources(engine: Any, chat_id: int, media_desc: Any) -> N
             mode = StreamMode.CAPTURE
         except Exception:
             mode = 0
-        res = engine.set_stream_sources(chat_id, mode, media_desc)
-        if asyncio.iscoroutine(res):
-            await res
+        await _maybe_await(engine.set_stream_sources(chat_id, mode, media_desc))
         return
     if hasattr(engine, "change_stream"):
-        res = engine.change_stream(chat_id, media_desc)
-        if asyncio.iscoroutine(res):
-            await res
+        await _maybe_await(engine.change_stream(chat_id, media_desc))
         return
     if hasattr(engine, "play"):
-        res = engine.play(chat_id, media_desc)
-        if asyncio.iscoroutine(res):
-            await res
+        await _maybe_await(engine.play(chat_id, media_desc))
 
 
 @dataclass
@@ -161,9 +164,7 @@ class VoiceCallManager:
             # Stop any stale call for this (user_id, chat_id) so re-joining never throws ConnectionAlreadyExists
             if (user_id, chat_id) in self._calls and hasattr(engine, "stop"):
                 try:
-                    stop_res = engine.stop(chat_id)
-                    if asyncio.iscoroutine(stop_res):
-                        await stop_res
+                    await _maybe_await(engine.stop(chat_id))
                 except Exception:
                     pass
                 self._calls.pop((user_id, chat_id), None)
@@ -171,25 +172,38 @@ class VoiceCallManager:
             # Support both ntgcalls 2.x (`create_call(chat_id)` + `set_stream_sources`) and older 2-arg `create_call(chat_id, media_desc)`
             need_set_stream = False
             if hasattr(engine, "create_call"):
-                try:
-                    raw_params = engine.create_call(chat_id, media_desc)
-                except TypeError:
-                    raw_params = engine.create_call(chat_id)
-                    need_set_stream = True
+                if hasattr(engine, "set_stream_sources"):
+                    try:
+                        raw_params = await _maybe_await(engine.create_call(chat_id))
+                        need_set_stream = True
+                    except TypeError:
+                        raw_params = await _maybe_await(engine.create_call(chat_id, media_desc))
+                else:
+                    try:
+                        raw_params = await _maybe_await(engine.create_call(chat_id, media_desc))
+                    except TypeError:
+                        raw_params = await _maybe_await(engine.create_call(chat_id))
+                        need_set_stream = True
             elif hasattr(engine, "create_group_call"):
                 try:
-                    raw_params = engine.create_group_call(chat_id, media_desc)
+                    raw_params = await _maybe_await(engine.create_group_call(chat_id, media_desc))
                 except TypeError:
-                    raw_params = engine.create_group_call(chat_id)
+                    raw_params = await _maybe_await(engine.create_group_call(chat_id))
                     need_set_stream = True
             else:
                 raise RuntimeError("Unsupported NTgCalls version: missing create_call")
 
-            if asyncio.iscoroutine(raw_params):
-                raw_params = await raw_params
-
             if need_set_stream:
                 await _apply_stream_sources(engine, chat_id, media_desc)
+
+            payload_str = str(raw_params) if raw_params is not None else ""
+            # Validate JSON before handing to Rust `phone.JoinGroupCall`
+            try:
+                json.loads(payload_str)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"NTgCalls create_call returned invalid JSON payload: {payload_str[:160]!r}"
+                ) from exc
 
             self._calls[(user_id, chat_id)] = ActiveCallEntry(
                 user_id=user_id,
@@ -198,7 +212,7 @@ class VoiceCallManager:
                 connected=False,
             )
             logger.info("Created WebRTC join params for user_id=%s chat_id=%s", user_id, chat_id)
-            return str(raw_params)
+            return payload_str
 
     async def connect_call(self, user_id: int, chat_id: int, sfu_params_json: str) -> None:
         """Finalize WebRTC ICE/DTLS/SRTP handshake using Telegram SFU response JSON."""
@@ -209,19 +223,16 @@ class VoiceCallManager:
 
             if hasattr(engine, "connect"):
                 try:
-                    res = engine.connect(chat_id, sfu_params_json, False)
+                    await _maybe_await(engine.connect(chat_id, sfu_params_json, False))
                 except TypeError:
-                    res = engine.connect(chat_id, sfu_params_json)
+                    await _maybe_await(engine.connect(chat_id, sfu_params_json))
             elif hasattr(engine, "connect_call"):
                 try:
-                    res = engine.connect_call(chat_id, sfu_params_json, False)
+                    await _maybe_await(engine.connect_call(chat_id, sfu_params_json, False))
                 except TypeError:
-                    res = engine.connect_call(chat_id, sfu_params_json)
+                    await _maybe_await(engine.connect_call(chat_id, sfu_params_json))
             else:
                 raise RuntimeError("Unsupported NTgCalls version: missing connect")
-
-            if asyncio.iscoroutine(res):
-                await res
 
             entry = self._calls.get((user_id, chat_id))
             if entry:
@@ -238,9 +249,7 @@ class VoiceCallManager:
             if engine is not None:
                 try:
                     if hasattr(engine, "stop"):
-                        res = engine.stop(chat_id)
-                        if asyncio.iscoroutine(res):
-                            await res
+                        await _maybe_await(engine.stop(chat_id))
                 except Exception as exc:
                     logger.warning("Error stopping call (%s, %s): %s", user_id, chat_id, exc)
 
@@ -284,9 +293,7 @@ class VoiceCallManager:
         pitched_mp3.close()
         try:
             if tts_fn:
-                maybe_coro = tts_fn(answer, raw_mp3.name)
-                if asyncio.iscoroutine(maybe_coro):
-                    await maybe_coro
+                await _maybe_await(tts_fn(answer, raw_mp3.name))
                 play_path = raw_mp3.name
             else:
                 await asyncio.to_thread(_synthesize_tts_mp3, answer, raw_mp3.name)
