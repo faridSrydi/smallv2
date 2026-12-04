@@ -1315,15 +1315,29 @@ impl BotManager {
 
         match data {
             "start_payment" if chat_id != 0 => {
+                let admin_id = if self.config.owner_id != 0 {
+                    self.config.owner_id
+                } else {
+                    self.config.admins.iter().next().copied().unwrap_or(0)
+                };
                 let msg = "<b>Pemesanan Cilik SmallUbot</b>\n\n\
-                           Silakan hubungi admin atau grup support @csbsupport untuk memesan paket <b>Small</b> atau <b>Smallpro</b>.\n\
+                           Silakan hubungi admin untuk memesan paket <b>Small</b> atau <b>Smallpro</b>.\n\
                            Setelah akun diaktifkan oleh seller, ketik <code>/buatbot</code> untuk memulai pemasangan.";
-                let _ = self.send_html(chat_id, msg).await;
+                let markup = json!({
+                    "inline_keyboard": [
+                        [{"text": "Hubungi Admin", "url": format!("tg://openmessage?user_id={admin_id}")}],
+                        [{"text": "Kembali", "callback_data": "start_home"}]
+                    ]
+                });
+                self.edit_target_html(&target, msg, Some(markup)).await;
             }
             "about_start" if chat_id != 0 => {
                 let msg = "<b>Tentang Cilik SmallUbot</b>\n\n\
                            Cilik SmallUbot adalah layanan userbot Telegram untuk membantu pengelolaan grup, pengunduhan media, pesan otomatis, catatan interaktif, dan berbagai utilitas lainnya.";
-                let _ = self.send_html(chat_id, msg).await;
+                let markup = json!({
+                    "inline_keyboard": [[{"text": "Kembali", "callback_data": "start_home"}]]
+                });
+                self.edit_target_html(&target, msg, Some(markup)).await;
             }
             "start_home" if chat_id != 0 => {
                 let (html, markup) = self.build_start_menu(actor_id, actor_name).await;
@@ -1363,16 +1377,19 @@ impl BotManager {
                 self.edit_target_html(&target, &profile_html, Some(markup)).await;
             }
             "tutorial" if chat_id != 0 => {
-                let _ = self
-                    .send_html(
-                        chat_id,
-                        "<b>Panduan Pemasangan Userbot</b>\n\n\
-                         1. Hubungi seller atau admin untuk aktivasi paket.\n\
-                         2. Ketik <code>/buatbot</code> lalu tekan <b>Buat via Web App</b>, atau gunakan cara manual <code>/buatbot api_id api_hash</code>.\n\
-                         3. Selesaikan proses login (QR Code atau Nomor HP + OTP) serta verifikasi 2FA jika aktif.\n\
-                         4. Userbot akan aktif secara otomatis.",
-                    )
-                    .await;
+                let markup = json!({
+                    "inline_keyboard": [[{"text": "Kembali", "callback_data": "start_home"}]]
+                });
+                self.edit_target_html(
+                    &target,
+                    "<b>Panduan Pemasangan Userbot</b>\n\n\
+                     1. Hubungi seller atau admin untuk aktivasi paket.\n\
+                     2. Ketik <code>/buatbot</code> lalu tekan <b>Buat via Web App</b>, atau gunakan cara manual <code>/buatbot api_id api_hash</code>.\n\
+                     3. Selesaikan proses login (QR Code atau Nomor HP + OTP) serta verifikasi 2FA jika aktif.\n\
+                     4. Userbot akan aktif secara otomatis.",
+                    Some(markup),
+                )
+                .await;
             }
             _ => {}
         }
