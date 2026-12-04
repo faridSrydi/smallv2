@@ -802,25 +802,25 @@ impl BotManager {
             let _ = self
                 .send_html(
                     chat_id,
-                    "⚠️ <b>Anda belum memiliki sesi Userbot aktif.</b>\nSilakan gunakan /buatbot untuk mendeploy.",
+                    "Anda belum memiliki sesi userbot aktif.\nGunakan <code>/buatbot</code> untuk memulai pemasangan.",
                 )
                 .await;
             return;
         }
-        let status = if online { "🟢 Online" } else { "🔴 Offline" };
+        let status = if online { "Online" } else { "Offline" };
         let markup = json!({
             "inline_keyboard": [
-                [{"text": "🔄 Restart Ubot (Instan)", "callback_data": "restart_client"}],
+                [{"text": "Restart Ubot", "callback_data": "restart_client"}],
                 [
-                    {"text": "⚙️ Setting Ubot", "callback_data": "setting_ubot"},
-                    {"text": "📝 Setting Notes", "callback_data": "notes_set"}
+                    {"text": "Setting Ubot", "callback_data": "setting_ubot"},
+                    {"text": "Setting Notes", "callback_data": "notes_set"}
                 ]
             ]
         });
         let _ = self
             .send_html_with_markup(
                 chat_id,
-                &format!("⚙️ <b>CONTROL PANEL</b>\n\n• <b>User ID:</b> <code>{user_id}</code>\n• <b>Status:</b> {status}"),
+                &format!("<b>Control Panel</b>\n\n• <b>User ID:</b> <code>{user_id}</code>\n• <b>Status:</b> <code>{status}</code>"),
                 Some(markup),
             )
             .await;
@@ -1294,14 +1294,23 @@ impl BotManager {
 
         // 5. Restart Userbot (`restart_client`)
         if data == "restart_client" {
-            self.answer_callback(cb_id, "🔄 Merestart Userbot Anda...", false).await;
+            self.answer_callback(cb_id, "Memulai ulang userbot...", false).await;
             if let Ok(Some(rec)) = self.db.get_ubot(actor_id).await {
                 match self.clients.hot_add_client(rec).await {
                     Ok(_) => {
+                        let prefs = self
+                            .db
+                            .get_prefixes(actor_id)
+                            .await
+                            .unwrap_or_else(|_| self.clients.get_prefixes(actor_id));
+                        let first_prefix = prefs.first().map(String::as_str).unwrap_or(".");
+                        let ping_cmd = escape_html(&format!("{first_prefix}ping"));
                         self.edit_html(
                             chat_id,
                             msg_id,
-                            "✅ <b>Userbot Anda berhasil di-restart secara instan!</b>\nKetik <code>.ping</code> untuk memastikan.",
+                            &format!(
+                                "<b>Userbot berhasil di-restart.</b>\nKetik <code>{ping_cmd}</code> untuk melanjutkan."
+                            ),
                         )
                         .await;
                     }
@@ -1309,7 +1318,10 @@ impl BotManager {
                         self.edit_html(
                             chat_id,
                             msg_id,
-                            &format!("❌ Gagal restart (sesi kemungkinan expired): <code>{e}</code>\nGunakan /buatbot untuk login ulang."),
+                            &format!(
+                                "Gagal melakukan restart: <code>{}</code>\nGunakan <code>/buatbot</code> untuk login ulang.",
+                                escape_html(&e.to_string())
+                            ),
                         )
                         .await;
                     }
@@ -1318,7 +1330,7 @@ impl BotManager {
                 self.edit_html(
                     chat_id,
                     msg_id,
-                    "⚠️ Data sesi Anda tidak ditemukan. Gunakan /buatbot untuk deploy ulang.",
+                    "Data sesi tidak ditemukan. Gunakan <code>/buatbot</code> untuk memasang ulang.",
                 )
                 .await;
             }
