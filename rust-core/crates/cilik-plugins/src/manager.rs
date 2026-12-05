@@ -11,11 +11,12 @@ use cilik_copy::CopyEngine;
 use cilik_db::{AppDatabase, UserbotRecord};
 use cilik_session::memory_session_from_kurigram_string;
 use cilik_vc_client::VcSidecarClient;
-use dashmap::DashMap;
+use dashmap::{DashMap, DashSet};
 use grammers_client::update::Update;
 use grammers_client::Client;
 use grammers_mtsender::{SenderPool, UpdatesConfiguration};
 use grammers_session::types::PeerRef;
+use grammers_tl_types as tl;
 use serde::Serialize;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -79,6 +80,7 @@ pub struct ClientManager {
     tagall_tokens: Arc<DashMap<(i64, i64), CancellationToken>>,
     pm_warns: Arc<DashMap<(i64, i64), (u32, Instant)>>,
     pm_warn_msg_ids: Arc<DashMap<(i64, i64), Vec<i32>>>,
+    known_bot_peers: Arc<DashSet<i64>>,
     passive_cooldowns: Arc<DashMap<(i64, i64, &'static str), Instant>>,
     log_tx: broadcast::Sender<String>,
 }
@@ -118,6 +120,7 @@ impl ClientManager {
             tagall_tokens: Arc::new(DashMap::new()),
             pm_warns: Arc::new(DashMap::new()),
             pm_warn_msg_ids: Arc::new(DashMap::new()),
+            known_bot_peers: Arc::new(DashSet::new()),
             passive_cooldowns: Arc::new(DashMap::new()),
             log_tx,
         }
@@ -199,6 +202,98 @@ impl ClientManager {
             }
         }
         false
+    }
+
+    pub fn is_known_bot(&self, peer_uid: i64) -> bool {
+        self.known_bot_peers.contains(&peer_uid)
+    }
+
+    pub fn mark_known_bot(&self, peer_uid: i64) {
+        if peer_uid > 0 {
+            self.known_bot_peers.insert(peer_uid);
+        }
+    }
+
+    async fn resolve_private_peer_ref(&self, owner_uid: i64, peer_uid: i64) -> Option<(Client, PeerRef)> {
+        let client = self.clients.get(&owner_uid).map(|c| c.client.clone())?;
+        if let Some(pref) = self.recent_inline_peers.get(&(owner_uid, peer_uid)).map(|e| e.0) {
+            return Some((client, pref));
+        }
+        let mut dialogs = client.iter_dialogs();
+        while let Ok(Some(d)) = dialogs.next().await {
+            let pid = d.peer().id();
+            if pid.kind() == grammers_session::types::PeerKind::User && pid.bare_id_unchecked() == peer_uid {
+                if let Ok(Some(pref)) = d.peer().to_ref().await {
+                    self.cache_inline_peer(owner_uid, peer_uid, pref);
+                    return Some((client, pref));
+                }
+                break;
+            }
+        }
+        None
+    }
+
+    /// Approve a PM sender on behalf of `owner_uid` and clean up all PM Permit warning messages in that chat.
+    pub async fn approve_pm_and_cleanup(&self, owner_uid: i64, peer_uid: i64) -> bool {
+        self.hot_cache.set_pm_approved(owner_uid, peer_uid, true);
+        let _ = self.db.approve_pm_user(owner_uid, peer_uid).await;
+        self.reset_pm_warns(owner_uid, peer_uid);
+
+        let mut ids_to_delete = self.take_pm_warn_msgs(owner_uid, peer_uid);
+        let Some((client, peer_ref)) = self.resolve_private_peer_ref(owner_uid, peer_uid).await else {
+            return !ids_to_delete.is_empty();
+        };
+
+        let bot_uid = self
+            .get_cached_inline_bot(owner_uid)
+            .map(|b| b.id.bare_id_unchecked())
+            .or_else(|| {
+                self.config
+                    .bot_token
+                    .split(':')
+                    .next()
+                    .and_then(|s| s.parse::<i64>().ok())
+            });
+        let mut iter = client.iter_messages(peer_ref).limit(25);
+        while let Ok(Some(m)) = iter.next().await {
+            if !m.outgoing() {
+                continue;
+            }
+            let is_via_our_bot = m
+                .via_bot_id()
+                .is_some_and(|vb| bot_uid.map(|bid| vb == bid).unwrap_or(true));
+            let looks_like_pm_warn =
+                m.text().contains("PM Security") || m.text().contains("Peringatan ");
+            if (is_via_our_bot || looks_like_pm_warn) && !ids_to_delete.contains(&m.id()) {
+                ids_to_delete.push(m.id());
+            }
+        }
+        if !ids_to_delete.is_empty() {
+            let _ = client.delete_messages(peer_ref, &ids_to_delete).await;
+        }
+        true
+    }
+
+    /// Reject & block a PM sender on behalf of `owner_uid`, removing any tracked PM Permit warning messages.
+    pub async fn reject_pm_and_block(&self, owner_uid: i64, peer_uid: i64) -> bool {
+        self.hot_cache.set_pm_approved(owner_uid, peer_uid, false);
+        let _ = self.db.disapprove_pm_user(owner_uid, peer_uid).await;
+        self.reset_pm_warns(owner_uid, peer_uid);
+
+        let old_ids = self.take_pm_warn_msgs(owner_uid, peer_uid);
+        let Some((client, peer_ref)) = self.resolve_private_peer_ref(owner_uid, peer_uid).await else {
+            return false;
+        };
+        if !old_ids.is_empty() {
+            let _ = client.delete_messages(peer_ref, &old_ids).await;
+        }
+        client
+            .invoke(&tl::functions::contacts::Block {
+                my_stories_from: false,
+                id: peer_ref.into(),
+            })
+            .await
+            .is_ok()
     }
 
     /// Resolve a Telegram `@username` (or `t.me/username`) to `(user_id, full_name)` via any online MTProto client.

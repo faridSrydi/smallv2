@@ -417,7 +417,10 @@ impl BotManager {
             }
         }
 
-        let kb = build_inline_keyboard_with_cb(&entry.buttons, owner_uid, 0, 0, cb_prefix);
+        let mut kb = build_inline_keyboard_with_cb(&entry.buttons, owner_uid, 0, 0, cb_prefix);
+        if warn_sample.is_some() {
+            kb = append_pmpermit_action_row(kb, owner_uid, 0);
+        }
 
         if let (Some(mt), Some(fid)) = (entry.media_type.as_deref(), entry.file_id.as_deref()) {
             if let Err(err) = self
@@ -805,7 +808,11 @@ impl BotManager {
                     rendered = format!("<i>Peringatan {warn_badge}</i>");
                 }
             }
-            let kb = build_note_inline_keyboard(&entry.buttons, owner_uid, 0, 0);
+            let kb = append_pmpermit_action_row(
+                build_note_inline_keyboard(&entry.buttons, owner_uid, 0, 0),
+                owner_uid,
+                peer_id,
+            );
             return Self::build_inline_entry_result(
                 &format!("pmp_{warns}"),
                 &format!("🛡️ PM Security ({warn_badge})"),
@@ -824,11 +831,7 @@ impl BotManager {
             content: default_html.clone(),
             ..Default::default()
         };
-        let default_kb = Some(json!({
-            "inline_keyboard": [[
-                {"text": "💬 Hubungi Pemilik", "url": format!("tg://user?id={owner_uid}")}
-            ]]
-        }));
+        let default_kb = append_pmpermit_action_row(None, owner_uid, peer_id);
         Self::build_inline_entry_result(
             &format!("pmp_{warns}"),
             &format!("🛡️ PM Security ({warn_badge})"),
@@ -1322,6 +1325,90 @@ impl BotManager {
         chat_id: i64,
         target: &EditTarget,
     ) -> bool {
+        // 0. PM Permit owner-only Approve / Reject inline buttons
+        if let Some(rest) = data.strip_prefix("pmp_approve ") {
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            let owner_uid = parts.first().and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+            let peer_uid = parts.get(1).and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+            if owner_uid == 0 || actor_id != owner_uid {
+                self.answer_callback(
+                    cb_id,
+                    "⚠️ Hanya pemilik akun yang bisa menekan tombol ini!",
+                    true,
+                )
+                .await;
+                return true;
+            }
+            if peer_uid == 0 {
+                self.answer_callback(
+                    cb_id,
+                    "👀 Ini hanya preview. Di PM asli, tombol ini menyetujui pengirim & membersihkan pesan PM Permit.",
+                    true,
+                )
+                .await;
+                return true;
+            }
+            self.clients.approve_pm_and_cleanup(owner_uid, peer_uid).await;
+            if let EditTarget::Inline(inline_id) = target {
+                if let Some((cid, mid)) = cilik_plugins::manager::unpack_inline_message_id(inline_id) {
+                    let _ = self
+                        .clients
+                        .delete_messages_for_user(owner_uid, cid, &[mid])
+                        .await;
+                }
+            }
+            self.answer_callback(
+                cb_id,
+                "✅ Pengguna disetujui & pesan PM Permit dibersihkan.",
+                false,
+            )
+            .await;
+            return true;
+        }
+        if let Some(rest) = data.strip_prefix("pmp_reject ") {
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            let owner_uid = parts.first().and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+            let peer_uid = parts.get(1).and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+            if owner_uid == 0 || actor_id != owner_uid {
+                self.answer_callback(
+                    cb_id,
+                    "⚠️ Hanya pemilik akun yang bisa menekan tombol ini!",
+                    true,
+                )
+                .await;
+                return true;
+            }
+            if peer_uid == 0 {
+                self.answer_callback(
+                    cb_id,
+                    "👀 Ini hanya preview. Di PM asli, tombol ini menolak & memblokir pengirim.",
+                    true,
+                )
+                .await;
+                return true;
+            }
+            let blocked = self.clients.reject_pm_and_block(owner_uid, peer_uid).await;
+            if let EditTarget::Inline(inline_id) = target {
+                if let Some((cid, mid)) = cilik_plugins::manager::unpack_inline_message_id(inline_id) {
+                    let _ = self
+                        .clients
+                        .delete_messages_for_user(owner_uid, cid, &[mid])
+                        .await;
+                }
+            }
+            self.answer_callback(
+                cb_id,
+                if blocked {
+                    "🚫 Pengguna ditolak & diblokir."
+                } else {
+                    "🚫 Pengguna ditolak (gagal memblokir otomatis)."
+                },
+                false,
+            )
+            .await;
+            return true;
+        }
+
         // 1. Live callback note/filter switching
         if let Some(rest) = data.strip_prefix("call_notes_sample ") {
             self.handle_call_entry_sample(cb_id, actor_id, actor_name, actor_uname, rest, target, false)
@@ -1871,6 +1958,28 @@ fn entry_icon(entry: &NoteEntry) -> &'static str {
     } else {
         "📝"
     }
+}
+
+/// Append the owner-only `[✅ Approve] [❌ Reject]` row to any PM Permit inline keyboard.
+fn append_pmpermit_action_row(kb: Option<Value>, owner_uid: i64, peer_id: i64) -> Option<Value> {
+    let action_row = vec![
+        json!({
+            "text": "✅ Approve",
+            "callback_data": format!("pmp_approve {owner_uid} {peer_id}")
+        }),
+        json!({
+            "text": "❌ Reject",
+            "callback_data": format!("pmp_reject {owner_uid} {peer_id}")
+        }),
+    ];
+    let mut rows: Vec<Value> = kb
+        .as_ref()
+        .and_then(|v| v.get("inline_keyboard"))
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    rows.push(Value::Array(action_row));
+    Some(json!({ "inline_keyboard": rows }))
 }
 
 fn format_entry_detail_body(entry: &NoteEntry) -> String {

@@ -170,19 +170,78 @@ pub async fn handle_incoming_afk_and_pm(
     // 2. PM Permit Guard for unapproved private messages (counts EVERY message 1/5 → 5/5 + auto-block + cleanup on `.ok`!)
     if is_private && mgr.hot_cache().is_pmpermit_enabled(owner_uid) {
         let sender_uid = msg.peer_id().bare_id_unchecked();
+        let own_bot_uid = mgr
+            .config()
+            .bot_token
+            .split(':')
+            .next()
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0);
         if sender_uid == owner_uid
             || sender_uid == 777000
+            || (own_bot_uid > 0 && sender_uid == own_bot_uid)
+            || mgr.is_known_bot(sender_uid)
             || mgr.config().is_admin(sender_uid)
             || mgr.hot_cache().is_pm_approved_cached(owner_uid, sender_uid)
         {
             return;
         }
-        // Ignore bots in PM
-        if let Some(Peer::User(u)) = msg.sender() {
-            if u.is_bot() {
+
+        // Ignore ALL bots & Telegram support accounts in PM (check both `msg.sender()` and `msg.peer()`!)
+        let known_user = match msg.sender() {
+            Some(Peer::User(u)) => Some(u),
+            _ => match msg.peer() {
+                Some(Peer::User(u)) => Some(u),
+                _ => None,
+            },
+        };
+        if let Some(u) = known_user {
+            if u.is_bot() || u.support() {
+                mgr.mark_known_bot(sender_uid);
                 return;
             }
         }
+
+        let peer_ref_opt = msg.peer_ref().await.ok().flatten();
+        let mut resolved_name_uname: Option<(String, String)> = None;
+
+        // If `UpdateShortMessage` omitted the User entity, resolve it via `users.getUsers` so bots NEVER slip through!
+        if known_user.is_none() {
+            if let Some(peer_ref) = peer_ref_opt {
+                if let Ok(users) = client
+                    .invoke(&tl::functions::users::GetUsers {
+                        id: vec![peer_ref.into()],
+                    })
+                    .await
+                {
+                    if let Some(tl::enums::User::User(u)) = users.into_iter().next() {
+                        if u.bot || u.support {
+                            mgr.mark_known_bot(sender_uid);
+                            return;
+                        }
+                        let mut full = u.first_name.unwrap_or_default();
+                        if let Some(last) = u.last_name {
+                            if !last.is_empty() {
+                                if !full.is_empty() {
+                                    full.push(' ');
+                                }
+                                full.push_str(&last);
+                            }
+                        }
+                        let uname = u.username.unwrap_or_else(|| "-".to_string());
+                        resolved_name_uname = Some((
+                            if full.is_empty() {
+                                "User".to_string()
+                            } else {
+                                full.replace('|', " ")
+                            },
+                            uname.replace('|', ""),
+                        ));
+                    }
+                }
+            }
+        }
+
         // Lazy fallback check to MongoDB once per unseen PM peer
         if mgr
             .db()
@@ -194,10 +253,13 @@ pub async fn handle_incoming_afk_and_pm(
             return;
         }
 
+        if let Some(peer_ref) = peer_ref_opt {
+            mgr.cache_inline_peer(owner_uid, sender_uid, peer_ref);
+        }
+
         let warns = mgr.increment_pm_warns(owner_uid, sender_uid);
 
         // Delete previous PM Permit warning before sending the updated count (clean chat, exact v1 behavior!)
-        let peer_ref_opt = msg.peer_ref().await.ok().flatten();
         if let Some(peer_ref) = peer_ref_opt {
             let old_ids = mgr.take_pm_warn_msgs(owner_uid, sender_uid);
             if !old_ids.is_empty() {
@@ -223,12 +285,15 @@ pub async fn handle_incoming_afk_and_pm(
             return;
         }
 
-        let (peer_name, peer_uname) = match msg.sender() {
-            Some(Peer::User(u)) => (
+        let (peer_name, peer_uname) = if let Some(u) = known_user {
+            (
                 u.full_name().replace('|', " "),
                 u.username().unwrap_or("-").replace('|', ""),
-            ),
-            _ => ("User".to_string(), "-".to_string()),
+            )
+        } else if let Some(pair) = resolved_name_uname {
+            pair
+        } else {
+            ("User".to_string(), "-".to_string())
         };
 
         let inline_q = format!(
