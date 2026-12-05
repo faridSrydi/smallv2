@@ -532,8 +532,34 @@ pub fn build_v1_help_page(
     )
 }
 
+/// Resolve the single prefix token shown in `.help` command examples:
+/// - `none` / `""` → `""` (empty, e.g. `ping`)
+/// - custom symbol (e.g. `!`) → HTML-escaped symbol (e.g. `!ping`)
+/// - empty list → default `"."`
+pub fn resolve_display_prefix(prefixes: &[String]) -> String {
+    let Some(first) = prefixes.first() else {
+        return ".".to_string();
+    };
+    if first.is_empty() || first.eq_ignore_ascii_case("none") {
+        String::new()
+    } else {
+        cilik_plugins::plugins::escape_html(first)
+    }
+}
+
+/// Replace canonical `<code>.<cmd>` markers in module help HTML with the user's active prefix.
+pub fn apply_user_prefix_to_help_html(html: &str, prefixes: &[String]) -> String {
+    let pfx = resolve_display_prefix(prefixes);
+    html.replace("<code>.", &format!("<code>{pfx}"))
+}
+
 /// Exact v1 module detail view with module-specific sub-buttons + `[« Back (primary) | Close]`.
-pub fn build_v1_module_detail(slug: &str, page: usize, owner_uid: i64) -> (String, Value) {
+pub fn build_v1_module_detail(
+    slug: &str,
+    page: usize,
+    owner_uid: i64,
+    prefixes: &[String],
+) -> (String, Value) {
     let clean = slug.to_ascii_lowercase();
     let module = HELP_MODULES
         .iter()
@@ -590,120 +616,159 @@ pub fn build_v1_module_detail(slug: &str, page: usize, owner_uid: i64) -> (Strin
     };
 
     (
-        module.body_html.to_string(),
+        apply_user_prefix_to_help_html(module.body_html, prefixes),
         json!({ "inline_keyboard": rows }),
     )
 }
 
 /// Exact v1 sub-menu builders (`admin`, `game_help`, `trans_code`, `fun_code`, `custom_anim`).
-pub fn build_v1_admin_submenu(action: &str, back_page: usize, owner_uid: i64) -> (String, Value) {
+pub fn build_v1_admin_submenu(
+    action: &str,
+    back_page: usize,
+    owner_uid: i64,
+    prefixes: &[String],
+) -> (String, Value) {
     let close_btn = json!({"text": "Close", "callback_data": format!("close {owner_uid}")});
     match action {
         "admin_group" => (
-            "Document for <b>admins (groups):</b>\n\n\
-             <b>ᴄᴏᴍᴍᴀɴᴅ:</b>\n\
-             • <code>.pin</code> {reply} — Menyematkan pesan dalam grup.\n\
-             • <code>.unpin</code> {reply} — Melepaskan pin pesan dalam grup.\n\
-             • <code>.lock</code> / <code>.unlock</code> / <code>.locks</code> — Atur izin grup.\n\
-             • <code>.staff</code> — Daftar owner &amp; admin grup."
-                .to_string(),
+            apply_user_prefix_to_help_html(
+                "Document for <b>admins (groups):</b>\n\n\
+                 <b>ᴄᴏᴍᴍᴀɴᴅ:</b>\n\
+                 • <code>.pin</code> {reply} — Menyematkan pesan dalam grup.\n\
+                 • <code>.unpin</code> {reply} — Melepaskan pin pesan dalam grup.\n\
+                 • <code>.lock</code> / <code>.unlock</code> / <code>.locks</code> — Atur izin grup.\n\
+                 • <code>.staff</code> — Daftar owner &amp; admin grup.",
+                prefixes,
+            ),
             json!({"inline_keyboard": [[{"text": "« Back", "callback_data": format!("admin admin_back {back_page}"), "style": "primary"}, close_btn]]}),
         ),
         "admin_user" => (
-            "Document for <b>admins (users):</b>\n\n\
-             <b>ᴄᴏᴍᴍᴀɴᴅ:</b>\n\
-             • <code>.kick</code> {id/username/reply} — Keluarkan pengguna dari grup.\n\
-             • <code>.ban</code> {id/username/reply} — Blokir/ban pengguna dari grup.\n\
-             • <code>.unban</code> {id/username/reply} — Buka blokiran pengguna.\n\
-             • <code>.mute</code> {id/username/reply} — Bisukan pengguna di grup.\n\
-             • <code>.unmute</code> {id/username/reply} — Buka bisu pengguna."
-                .to_string(),
+            apply_user_prefix_to_help_html(
+                "Document for <b>admins (users):</b>\n\n\
+                 <b>ᴄᴏᴍᴍᴀɴᴅ:</b>\n\
+                 • <code>.kick</code> {id/username/reply} — Keluarkan pengguna dari grup.\n\
+                 • <code>.ban</code> {id/username/reply} — Blokir/ban pengguna dari grup.\n\
+                 • <code>.unban</code> {id/username/reply} — Buka blokiran pengguna.\n\
+                 • <code>.mute</code> {id/username/reply} — Bisukan pengguna di grup.\n\
+                 • <code>.unmute</code> {id/username/reply} — Buka bisu pengguna.",
+                prefixes,
+            ),
             json!({"inline_keyboard": [[{"text": "« Back", "callback_data": format!("admin admin_back {back_page}"), "style": "primary"}, close_btn]]}),
         ),
-        _ => build_v1_module_detail("admin", back_page, owner_uid),
+        _ => build_v1_module_detail("admin", back_page, owner_uid, prefixes),
     }
 }
 
-pub fn build_v1_game_submenu(action: &str, back_page: usize, owner_uid: i64) -> (String, Value) {
+pub fn build_v1_game_submenu(
+    action: &str,
+    back_page: usize,
+    owner_uid: i64,
+    prefixes: &[String],
+) -> (String, Value) {
     let close_btn = json!({"text": "Close", "callback_data": format!("close {owner_uid}")});
     match action {
         "uno" => (
-            "Document for <b>Uno Game 🃏:</b>\n\n\
-             <b>Cara Bermain:</b>\n\
-             1. Ketik <code>.uno</code> di grup chat untuk membuat lobby.\n\
-             2. Pemain lain dapat menekan tombol <b>➕ Gabung UNO</b>.\n\
-             3. Setelah minimal 2 pemain bergabung, tekan <b>▶️ Mulai Game</b>.\n\
-             4. Tekan <b>🃏 Tarik Kartu / Main</b> saat giliranmu!"
-                .to_string(),
+            apply_user_prefix_to_help_html(
+                "Document for <b>Uno Game 🃏:</b>\n\n\
+                 <b>Cara Bermain:</b>\n\
+                 1. Ketik <code>.uno</code> di grup chat untuk membuat lobby.\n\
+                 2. Pemain lain dapat menekan tombol <b>➕ Gabung UNO</b>.\n\
+                 3. Setelah minimal 2 pemain bergabung, tekan <b>▶️ Mulai Game</b>.\n\
+                 4. Tekan <b>🃏 Tarik Kartu / Main</b> saat giliranmu!",
+                prefixes,
+            ),
             json!({"inline_keyboard": [[{"text": "« Back", "callback_data": format!("game_help back {back_page}"), "style": "primary"}, close_btn]]}),
         ),
         "suit" => (
-            "Document for <b>Suit Game 🗿📄✂️:</b>\n\n\
-             <b>Cara Bermain:</b>\n\
-             1. Ketik <code>.suit @user</code> atau reply pesan lawan di grup.\n\
-             2. Kedua pemain memilih <b>✊ Batu</b>, <b>✌️ Gunting</b>, atau <b>✋ Kertas</b> lewat tombol inline.\n\
-             3. Setelah kedua pemain memilih, pemenang langsung diumumkan!"
-                .to_string(),
+            apply_user_prefix_to_help_html(
+                "Document for <b>Suit Game 🗿📄✂️:</b>\n\n\
+                 <b>Cara Bermain:</b>\n\
+                 1. Ketik <code>.suit @user</code> atau reply pesan lawan di grup.\n\
+                 2. Kedua pemain memilih <b>✊ Batu</b>, <b>✌️ Gunting</b>, atau <b>✋ Kertas</b> lewat tombol inline.\n\
+                 3. Setelah kedua pemain memilih, pemenang langsung diumumkan!",
+                prefixes,
+            ),
             json!({"inline_keyboard": [[{"text": "« Back", "callback_data": format!("game_help back {back_page}"), "style": "primary"}, close_btn]]}),
         ),
-        _ => build_v1_module_detail("game", back_page, owner_uid),
+        _ => build_v1_module_detail("game", back_page, owner_uid, prefixes),
     }
 }
 
-pub fn build_v1_trans_submenu(action: &str, back_page: usize, owner_uid: i64) -> (String, Value) {
+pub fn build_v1_trans_submenu(
+    action: &str,
+    back_page: usize,
+    owner_uid: i64,
+    prefixes: &[String],
+) -> (String, Value) {
     let close_btn = json!({"text": "Close", "callback_data": format!("close {owner_uid}")});
     if action == "lang_code" {
         (
-            "<b>Lang Code</b>\n\n\
-             <code>af</code> : Afrikaans - <code>ar</code> : Arabic\n\
-             <code>cs</code> : Czech - <code>de</code> : German\n\
-             <code>el</code> : Greek - <code>en</code> : English\n\
-             <code>es</code> : Spanish - <code>fr</code> : French\n\
-             <code>hi</code> : Hindi - <code>id</code> : Indonesian\n\
-             <code>is</code> : Icelandic - <code>it</code> : Italian\n\
-             <code>ja</code> : Japanese - <code>jw</code> : Javanese\n\
-             <code>ko</code> : Korean - <code>la</code> : Latin\n\
-             <code>my</code> : Myanmar - <code>ne</code> : Nepali\n\
-             <code>nl</code> : Dutch - <code>pt</code> : Portuguese\n\
-             <code>ru</code> : Russian - <code>su</code> : Sundanese\n\
-             <code>sv</code> : Swedish - <code>th</code> : Thai\n\
-             <code>tl</code> : Filipino - <code>tr</code> : Turkish\n\
-             <code>vi</code> : Vietnamese - <code>zh</code> : Chinese\n\n\
-             <b>Example:</b> <code>.tr id hello world</code>"
-                .to_string(),
+            apply_user_prefix_to_help_html(
+                "<b>Lang Code</b>\n\n\
+                 <code>af</code> : Afrikaans - <code>ar</code> : Arabic\n\
+                 <code>cs</code> : Czech - <code>de</code> : German\n\
+                 <code>el</code> : Greek - <code>en</code> : English\n\
+                 <code>es</code> : Spanish - <code>fr</code> : French\n\
+                 <code>hi</code> : Hindi - <code>id</code> : Indonesian\n\
+                 <code>is</code> : Icelandic - <code>it</code> : Italian\n\
+                 <code>ja</code> : Japanese - <code>jw</code> : Javanese\n\
+                 <code>ko</code> : Korean - <code>la</code> : Latin\n\
+                 <code>my</code> : Myanmar - <code>ne</code> : Nepali\n\
+                 <code>nl</code> : Dutch - <code>pt</code> : Portuguese\n\
+                 <code>ru</code> : Russian - <code>su</code> : Sundanese\n\
+                 <code>sv</code> : Swedish - <code>th</code> : Thai\n\
+                 <code>tl</code> : Filipino - <code>tr</code> : Turkish\n\
+                 <code>vi</code> : Vietnamese - <code>zh</code> : Chinese\n\n\
+                 <b>Example:</b> <code>.tr id hello world</code>",
+                prefixes,
+            ),
             json!({"inline_keyboard": [[{"text": "« Back", "callback_data": format!("trans_code lang_back {back_page}"), "style": "primary"}, close_btn]]}),
         )
     } else {
-        build_v1_module_detail("translator", back_page, owner_uid)
+        build_v1_module_detail("translator", back_page, owner_uid, prefixes)
     }
 }
 
-pub fn build_v1_fun_submenu(action: &str, back_page: usize, owner_uid: i64) -> (String, Value) {
+pub fn build_v1_fun_submenu(
+    action: &str,
+    back_page: usize,
+    owner_uid: i64,
+    prefixes: &[String],
+) -> (String, Value) {
     let close_btn = json!({"text": "Close", "callback_data": format!("close {owner_uid}")});
     match action {
         "toxic_code" => (
-            "<b>Kata kata Toxic / Animasi</b>\n\n\
-             <b>ᴄᴏᴍᴍᴀɴᴅ:</b>\n\
-             • <code>.santet</code> — Animasi santet online\n\
-             • <code>.babi</code> — Animasi babi\n\
-             • <code>.dino</code> — Animasi dinosaurus"
-                .to_string(),
+            apply_user_prefix_to_help_html(
+                "<b>Kata kata Toxic / Animasi</b>\n\n\
+                 <b>ᴄᴏᴍᴍᴀɴᴅ:</b>\n\
+                 • <code>.santet</code> — Animasi santet online\n\
+                 • <code>.babi</code> — Animasi babi\n\
+                 • <code>.dino</code> — Animasi dinosaurus",
+                prefixes,
+            ),
             json!({"inline_keyboard": [[{"text": "« Back", "callback_data": format!("fun_code un_fun_back {back_page}"), "style": "primary"}, close_btn]]}),
         ),
         "random_code" => (
-            "<b>Kata kata Random</b>\n\n\
-             <b>ᴄᴏᴍᴍᴀɴᴅ:</b>\n\
-             • <code>.hay</code> / <code>.hai</code> — kata hai\n\
-             • <code>.lipkol</code> — kata lipkol\n\
-             • <code>.p</code> / <code>.l</code> — salam cepat"
-                .to_string(),
+            apply_user_prefix_to_help_html(
+                "<b>Kata kata Random</b>\n\n\
+                 <b>ᴄᴏᴍᴍᴀɴᴅ:</b>\n\
+                 • <code>.hay</code> / <code>.hai</code> — kata hai\n\
+                 • <code>.lipkol</code> — kata lipkol\n\
+                 • <code>.p</code> / <code>.l</code> — salam cepat",
+                prefixes,
+            ),
             json!({"inline_keyboard": [[{"text": "« Back", "callback_data": format!("fun_code un_fun_back {back_page}"), "style": "primary"}, close_btn]]}),
         ),
-        _ => build_v1_module_detail("fun", back_page, owner_uid),
+        _ => build_v1_module_detail("fun", back_page, owner_uid, prefixes),
     }
 }
 
-pub fn build_v1_anim_page(range: usize, back_page: usize, owner_uid: i64) -> (String, Value) {
+pub fn build_v1_anim_page(
+    range: usize,
+    back_page: usize,
+    owner_uid: i64,
+    prefixes: &[String],
+) -> (String, Value) {
     let text = match range {
         2 => "Document for <b>Animation (2/3):</b>\n\n\
               <b>ᴄᴏᴍᴍᴀɴᴅ:</b>\n\
@@ -735,10 +800,15 @@ pub fn build_v1_anim_page(range: usize, back_page: usize, owner_uid: i64) -> (St
             ]
         ]
     });
-    (text.to_string(), markup)
+    (apply_user_prefix_to_help_html(text, prefixes), markup)
 }
 
-pub fn build_v1_custom_anim_help(range: usize, back_page: usize, owner_uid: i64) -> (String, Value) {
+pub fn build_v1_custom_anim_help(
+    range: usize,
+    back_page: usize,
+    owner_uid: i64,
+    prefixes: &[String],
+) -> (String, Value) {
     let text = "<b>Custom Animation</b>\n\
         <i>Dengan fitur ini kamu bisa membuat Custom Animasi sesuka hatimu!</i>\n\n\
         <b>ᴄᴏᴍᴍᴀɴᴅ:</b>\n\
@@ -754,7 +824,7 @@ pub fn build_v1_custom_anim_help(range: usize, back_page: usize, owner_uid: i64)
             [{"text": "Close", "callback_data": format!("close {owner_uid}")}]
         ]
     });
-    (text.to_string(), markup)
+    (apply_user_prefix_to_help_html(text, prefixes), markup)
 }
 
 /// Format uptime duration identically to v1 `_human_time_duration` (e.g. `2d:5h:14m:32s`).
@@ -815,7 +885,8 @@ mod tests {
 
     #[test]
     fn v1_module_detail_has_custom_subbuttons_and_back_close() {
-        let (_, game_kb) = build_v1_module_detail("game", 1, 777);
+        let prefs = vec![".".into()];
+        let (_, game_kb) = build_v1_module_detail("game", 1, 777, &prefs);
         let rows = game_kb["inline_keyboard"].as_array().unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0][0]["text"], "Uno 🃏");
@@ -823,6 +894,24 @@ mod tests {
         assert_eq!(rows[1][0]["text"], "« Back");
         assert_eq!(rows[1][0]["style"], "primary");
         assert_eq!(rows[1][1]["text"], "Close");
+    }
+
+    #[test]
+    fn v1_module_detail_adapts_commands_to_user_prefix_and_none_mode() {
+        let none_prefs = vec!["".to_string()];
+        let (conv_none, _) = build_v1_module_detail("converter", 0, 1, &none_prefs);
+        assert!(conv_none.contains("<code>toaudio</code>"));
+        assert!(!conv_none.contains("<code>.toaudio</code>"));
+        assert!(conv_none.contains("(.mp3)"));
+
+        let bang_prefs = vec!["!".to_string(), ".".to_string()];
+        let (pm_bang, _) = build_v1_module_detail("pmpermit", 0, 1, &bang_prefs);
+        assert!(pm_bang.contains("<code>!pmpermit</code>"));
+        assert!(pm_bang.contains("<code>!ok</code>"));
+
+        let (admin_none, _) = build_v1_admin_submenu("admin_user", 0, 1, &none_prefs);
+        assert!(admin_none.contains("<code>kick</code>"));
+        assert!(!admin_none.contains("<code>.kick</code>"));
     }
 
     #[test]

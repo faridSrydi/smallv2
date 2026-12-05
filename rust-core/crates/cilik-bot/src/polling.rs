@@ -1169,8 +1169,9 @@ impl BotManager {
         if let Some(inner) = data.strip_prefix("help_module(").and_then(|s| s.strip_suffix(')')) {
             if let Some((slug, page_str)) = inner.rsplit_once(',') {
                 let page = page_str.parse::<usize>().unwrap_or(0);
+                let prefixes = self.get_user_prefixes_live(actor_id).await;
                 self.answer_callback(cb_id, "", false).await;
-                let (html, markup) = build_v1_module_detail(slug, page, actor_id);
+                let (html, markup) = build_v1_module_detail(slug, page, actor_id, &prefixes);
                 self.edit_target_html(&target, &html, Some(markup)).await;
                 return;
             }
@@ -1179,7 +1180,7 @@ impl BotManager {
             let curr = inner.parse::<usize>().unwrap_or(0);
             let max_pages = ((HELP_MODULES.len() + 1) / 2 + 3) / 4;
             let prev = if curr == 0 { max_pages.saturating_sub(1) } else { curr - 1 };
-            let prefixes = self.clients.get_prefixes(actor_id);
+            let prefixes = self.get_user_prefixes_live(actor_id).await;
             let (html, markup) = build_v1_help_page(prev, &prefixes, &format!("close {actor_id}"));
             self.answer_callback(cb_id, "", false).await;
             self.edit_target_html(&target, &html, Some(markup)).await;
@@ -1187,7 +1188,7 @@ impl BotManager {
         }
         if let Some(inner) = data.strip_prefix("help_next(").and_then(|s| s.strip_suffix(')')) {
             let curr = inner.parse::<usize>().unwrap_or(0);
-            let prefixes = self.clients.get_prefixes(actor_id);
+            let prefixes = self.get_user_prefixes_live(actor_id).await;
             let (html, markup) =
                 build_v1_help_page(curr + 1, &prefixes, &format!("close {actor_id}"));
             self.answer_callback(cb_id, "", false).await;
@@ -1196,7 +1197,7 @@ impl BotManager {
         }
         if let Some(inner) = data.strip_prefix("help_back(").and_then(|s| s.strip_suffix(')')) {
             let page = inner.parse::<usize>().unwrap_or(0);
-            let prefixes = self.clients.get_prefixes(actor_id);
+            let prefixes = self.get_user_prefixes_live(actor_id).await;
             let (html, markup) = build_v1_help_page(page, &prefixes, &format!("close {actor_id}"));
             self.answer_callback(cb_id, "", false).await;
             self.edit_target_html(&target, &html, Some(markup)).await;
@@ -1206,8 +1207,9 @@ impl BotManager {
             let segs: Vec<&str> = rest.split_whitespace().collect();
             let action = segs.first().copied().unwrap_or("admin_back");
             let page = segs.get(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+            let prefixes = self.get_user_prefixes_live(actor_id).await;
             self.answer_callback(cb_id, "", false).await;
-            let (html, markup) = build_v1_admin_submenu(action, page, actor_id);
+            let (html, markup) = build_v1_admin_submenu(action, page, actor_id, &prefixes);
             self.edit_target_html(&target, &html, Some(markup)).await;
             return;
         }
@@ -1215,8 +1217,9 @@ impl BotManager {
             let segs: Vec<&str> = rest.split_whitespace().collect();
             let action = segs.first().copied().unwrap_or("back");
             let page = segs.get(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+            let prefixes = self.get_user_prefixes_live(actor_id).await;
             self.answer_callback(cb_id, "", false).await;
-            let (html, markup) = build_v1_game_submenu(action, page, actor_id);
+            let (html, markup) = build_v1_game_submenu(action, page, actor_id, &prefixes);
             self.edit_target_html(&target, &html, Some(markup)).await;
             return;
         }
@@ -1224,8 +1227,9 @@ impl BotManager {
             let segs: Vec<&str> = rest.split_whitespace().collect();
             let action = segs.first().copied().unwrap_or("lang_back");
             let page = segs.get(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+            let prefixes = self.get_user_prefixes_live(actor_id).await;
             self.answer_callback(cb_id, "", false).await;
-            let (html, markup) = build_v1_trans_submenu(action, page, actor_id);
+            let (html, markup) = build_v1_trans_submenu(action, page, actor_id, &prefixes);
             self.edit_target_html(&target, &html, Some(markup)).await;
             return;
         }
@@ -1233,8 +1237,9 @@ impl BotManager {
             let segs: Vec<&str> = rest.split_whitespace().collect();
             let action = segs.first().copied().unwrap_or("un_fun_back");
             let page = segs.get(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+            let prefixes = self.get_user_prefixes_live(actor_id).await;
             self.answer_callback(cb_id, "", false).await;
-            let (html, markup) = build_v1_fun_submenu(action, page, actor_id);
+            let (html, markup) = build_v1_fun_submenu(action, page, actor_id, &prefixes);
             self.edit_target_html(&target, &html, Some(markup)).await;
             return;
         }
@@ -1247,11 +1252,13 @@ impl BotManager {
             let kind = segs.first().copied().unwrap_or("");
             let range = segs.get(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(1);
             let back_page = segs.get(2).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+            let prefixes = self.get_user_prefixes_live(actor_id).await;
             match kind {
                 "prev_anim" => {
                     if range > 1 {
                         self.answer_callback(cb_id, "", false).await;
-                        let (html, markup) = build_v1_anim_page(range - 1, back_page, actor_id);
+                        let (html, markup) =
+                            build_v1_anim_page(range - 1, back_page, actor_id, &prefixes);
                         self.edit_target_html(&target, &html, Some(markup)).await;
                     } else {
                         self.answer_callback(cb_id, "next »", true).await;
@@ -1260,7 +1267,8 @@ impl BotManager {
                 "next_anim" => {
                     if range < 3 {
                         self.answer_callback(cb_id, "", false).await;
-                        let (html, markup) = build_v1_anim_page(range + 1, back_page, actor_id);
+                        let (html, markup) =
+                            build_v1_anim_page(range + 1, back_page, actor_id, &prefixes);
                         self.edit_target_html(&target, &html, Some(markup)).await;
                     } else {
                         self.answer_callback(cb_id, "« prev", true).await;
@@ -1268,12 +1276,13 @@ impl BotManager {
                 }
                 "custom_anim" => {
                     self.answer_callback(cb_id, "", false).await;
-                    let (html, markup) = build_v1_custom_anim_help(range, back_page, actor_id);
+                    let (html, markup) =
+                        build_v1_custom_anim_help(range, back_page, actor_id, &prefixes);
                     self.edit_target_html(&target, &html, Some(markup)).await;
                 }
                 _ => {
                     self.answer_callback(cb_id, "", false).await;
-                    let (html, markup) = build_v1_anim_page(range, back_page, actor_id);
+                    let (html, markup) = build_v1_anim_page(range, back_page, actor_id, &prefixes);
                     self.edit_target_html(&target, &html, Some(markup)).await;
                 }
             }
@@ -1709,6 +1718,17 @@ impl BotManager {
             )
         };
         (html, json!({ "inline_keyboard": rows }))
+    }
+
+    async fn get_user_prefixes_live(&self, user_id: i64) -> Vec<String> {
+        if self.clients.is_online(user_id) {
+            self.clients.get_prefixes(user_id)
+        } else {
+            self.db
+                .get_prefixes(user_id)
+                .await
+                .unwrap_or_else(|_| self.clients.get_prefixes(user_id))
+        }
     }
 
     async fn active_webapp_url(&self) -> String {
