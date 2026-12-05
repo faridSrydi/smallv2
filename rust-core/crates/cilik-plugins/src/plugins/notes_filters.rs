@@ -5,6 +5,8 @@ use chrono_tz::Asia::Jakarta;
 use cilik_db::NoteEntry;
 use grammers_client::message::{InputMessage, Message};
 use grammers_client::peer::Peer;
+use grammers_session::types::PeerKind;
+use grammers_tl_types as tl;
 use serde_json::{json, Value};
 
 /// Validate and normalize a note keyword (single word, no MongoDB-unsafe `.` or `$`).
@@ -619,14 +621,67 @@ pub async fn handle_incoming_filters(
         return;
     };
 
-    let (sender_id, sender_name, sender_uname) = match msg.sender() {
-        Some(Peer::User(u)) => (
+    // Never trigger filters on messages sent by bots (in both PM and groups!)
+    let is_private = msg.peer_id().kind() == PeerKind::User;
+    let raw_sender_uid = msg
+        .sender_id()
+        .map(|p| p.bare_id_unchecked())
+        .or_else(|| if is_private { Some(msg.peer_id().bare_id_unchecked()) } else { None })
+        .unwrap_or(0);
+    let own_bot_uid = mgr
+        .config()
+        .bot_token
+        .split(':')
+        .next()
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(0);
+    if raw_sender_uid == 777000
+        || (own_bot_uid > 0 && raw_sender_uid == own_bot_uid)
+        || (raw_sender_uid > 0 && mgr.is_known_bot(raw_sender_uid))
+    {
+        return;
+    }
+
+    let known_user = match msg.sender() {
+        Some(Peer::User(u)) => Some(u),
+        _ if is_private => match msg.peer() {
+            Some(Peer::User(u)) => Some(u),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(u) = known_user {
+        if u.is_bot() || u.support() {
+            mgr.mark_known_bot(u.id().bare_id_unchecked());
+            return;
+        }
+    } else if is_private {
+        // Handle `UpdateShortMessage` in PM where Telegram omits the User object
+        if let Ok(Some(peer_ref)) = msg.peer_ref().await {
+            if let Ok(users) = client
+                .invoke(&tl::functions::users::GetUsers {
+                    id: vec![peer_ref.into()],
+                })
+                .await
+            {
+                if let Some(tl::enums::User::User(u)) = users.into_iter().next() {
+                    if u.bot || u.support {
+                        mgr.mark_known_bot(raw_sender_uid);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    let (sender_id, sender_name, sender_uname) = match known_user {
+        Some(u) => (
             u.id().bare_id_unchecked(),
             u.full_name().replace('|', " "),
             u.username().unwrap_or("-").replace('|', ""),
         ),
-        _ => (
-            msg.sender_id().map(|p| p.bare_id_unchecked()).unwrap_or(owner_uid),
+        None => (
+            if raw_sender_uid > 0 { raw_sender_uid } else { owner_uid },
             "User".to_string(),
             "-".to_string(),
         ),
