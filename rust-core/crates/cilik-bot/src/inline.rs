@@ -5,8 +5,8 @@ use crate::BotManager;
 use chrono_tz::Asia::Jakarta;
 use cilik_plugins::plugins::escape_html;
 use cilik_plugins::plugins::media_dl::{
-    download_url_to_temp_with_ua, resolve_youtube_streams, search_image_items, search_youtube,
-    transcode_file_to_mp3,
+    download_url_to_temp_with_ua, download_via_yt_dlp, resolve_youtube_streams, search_image_items,
+    search_youtube, transcode_file_to_mp3,
 };
 use cilik_plugins::plugins::utilities::{eval_math_expr, map_unicode_font, to_smallcaps};
 use reqwest::multipart::{Form, Part};
@@ -584,26 +584,116 @@ impl BotManager {
         )
         .await;
 
-        let stream = match resolve_youtube_streams(&self.http, &video_id).await {
-            Ok(s) => s,
-            Err(e) => {
-                self.edit_target_html(
-                    &target,
-                    &format!(
-                        "❌ Gagal mengambil stream YouTube: <code>{}</code>\n🔗 <a href=\"{watch_url}\">Buka di YouTube</a>",
-                        escape_html(&e.to_string())
-                    ),
-                    None,
-                )
-                .await;
-                return;
+        let mut meta_title = format!("YouTube ({video_id})");
+        let mut meta_channel = "YouTube".to_string();
+        let mut meta_dur_secs = 0u64;
+        let media_type = if is_audio { "audio" } else { "video" };
+        let mut downloaded: Option<(Vec<u8>, String)> = None;
+        let mut last_err = String::new();
+
+        match resolve_youtube_streams(&self.http, &video_id).await {
+            Ok(stream) => {
+                if !stream.title.is_empty() {
+                    meta_title = stream.title.clone();
+                }
+                if !stream.channel.is_empty() {
+                    meta_channel = stream.channel.clone();
+                }
+                meta_dur_secs = stream.duration_secs;
+                let clean_name = sanitize_filename(&meta_title, &video_id);
+
+                if is_audio {
+                    if let Some(src_url) = stream.audio_url.as_deref().or(stream.video_url.as_deref()) {
+                        match download_url_to_temp_with_ua(
+                            &self.http,
+                            src_url,
+                            "mp4",
+                            MAX_BOT_API_MEDIA_BYTES,
+                            Some(&stream.user_agent),
+                        )
+                        .await
+                        {
+                            Ok(raw_tmp) => {
+                                let (bytes, ext) = match transcode_file_to_mp3(raw_tmp.path()).await {
+                                    Ok(mp3) => (tokio::fs::read(mp3.path()).await.unwrap_or_default(), "mp3"),
+                                    Err(_) => (tokio::fs::read(raw_tmp.path()).await.unwrap_or_default(), "m4a"),
+                                };
+                                if !bytes.is_empty() {
+                                    downloaded = Some((bytes, format!("{clean_name}.{ext}")));
+                                }
+                            }
+                            Err(e) => last_err = e.to_string(),
+                        }
+                    }
+                } else if let Some(src_url) = stream.video_url.as_deref() {
+                    match download_url_to_temp_with_ua(
+                        &self.http,
+                        src_url,
+                        "mp4",
+                        MAX_BOT_API_MEDIA_BYTES,
+                        Some(&stream.user_agent),
+                    )
+                    .await
+                    {
+                        Ok(vid_tmp) => {
+                            let bytes = tokio::fs::read(vid_tmp.path()).await.unwrap_or_default();
+                            if !bytes.is_empty() {
+                                downloaded = Some((bytes, format!("{clean_name}.mp4")));
+                            }
+                        }
+                        Err(e) => last_err = e.to_string(),
+                    }
+                }
             }
+            Err(e) => last_err = e.to_string(),
+        }
+
+        // Automatic fallback to local `yt-dlp` if HTTP proxy streams failed
+        if downloaded.is_none() {
+            match download_via_yt_dlp(&watch_url, is_audio, 48).await {
+                Ok((_dir, files)) => {
+                    if let Some(first) = files.first() {
+                        let bytes = tokio::fs::read(first).await.unwrap_or_default();
+                        if !bytes.is_empty() && bytes.len() <= MAX_BOT_API_MEDIA_BYTES {
+                            let fname = first
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or(if is_audio { "audio.mp3" } else { "video.mp4" })
+                                .to_string();
+                            if meta_title.starts_with("YouTube (") {
+                                if let Some(stem) = first.file_stem().and_then(|s| s.to_str()) {
+                                    meta_title = stem.to_string();
+                                }
+                            }
+                            downloaded = Some((bytes, fname));
+                        }
+                    }
+                }
+                Err(e) => {
+                    if last_err.is_empty() {
+                        last_err = e.to_string();
+                    }
+                }
+            }
+        }
+
+        let Some((file_bytes, file_name)) = downloaded else {
+            self.edit_target_html(
+                &target,
+                &format!(
+                    "❌ Gagal mengunduh media YouTube: <code>{}</code>\n🔗 <a href=\"{watch_url}\">Buka di YouTube</a>",
+                    escape_html(&last_err)
+                ),
+                None,
+            )
+            .await;
+            return;
         };
 
-        let safe_title = escape_html(&stream.title);
-        let safe_channel = escape_html(&stream.channel);
-        let dur_str = if stream.duration_secs > 0 {
-            format!("{}:{:02}", stream.duration_secs / 60, stream.duration_secs % 60)
+        let safe_title = escape_html(&meta_title);
+        let safe_channel = escape_html(&meta_channel);
+        let dur_str = if meta_dur_secs > 0 {
+            format!("{}:{:02}", meta_dur_secs / 60, meta_dur_secs % 60)
         } else {
             "-".to_string()
         };
@@ -613,76 +703,6 @@ impl BotManager {
              <b>🧭 Durasi:</b> {dur_str}\n\
              <b>🔗 Tautan:</b> <a href=\"{watch_url}\">YouTube</a>"
         );
-
-        let (file_bytes, file_name, media_type) = if is_audio {
-            let Some(src_url) = stream.audio_url.as_deref().or(stream.video_url.as_deref()) else {
-                self.edit_target_html(&target, "❌ Tautan audio tidak tersedia.", None)
-                    .await;
-                return;
-            };
-            let raw_tmp = match download_url_to_temp_with_ua(
-                &self.http,
-                src_url,
-                "m4a",
-                MAX_BOT_API_MEDIA_BYTES,
-                Some(&stream.user_agent),
-            )
-            .await
-            {
-                Ok(t) => t,
-                Err(e) => {
-                    self.edit_target_html(
-                        &target,
-                        &format!(
-                            "❌ Gagal mengunduh audio: <code>{}</code>\n🔗 <a href=\"{watch_url}\">Buka di YouTube</a>",
-                            escape_html(&e.to_string())
-                        ),
-                        None,
-                    )
-                    .await;
-                    return;
-                }
-            };
-            // Convert to MP3 if ffmpeg is available; otherwise send native M4A audio cleanly
-            let (bytes, ext) = match transcode_file_to_mp3(raw_tmp.path()).await {
-                Ok(mp3) => (tokio::fs::read(mp3.path()).await.unwrap_or_default(), "mp3"),
-                Err(_) => (tokio::fs::read(raw_tmp.path()).await.unwrap_or_default(), "m4a"),
-            };
-            let clean_name = sanitize_filename(&stream.title, &video_id);
-            (bytes, format!("{clean_name}.{ext}"), "audio")
-        } else {
-            let Some(src_url) = stream.video_url.as_deref() else {
-                self.edit_target_html(&target, "❌ Tautan video tidak tersedia.", None)
-                    .await;
-                return;
-            };
-            let vid_tmp = match download_url_to_temp_with_ua(
-                &self.http,
-                src_url,
-                "mp4",
-                MAX_BOT_API_MEDIA_BYTES,
-                Some(&stream.user_agent),
-            )
-            .await
-            {
-                Ok(t) => t,
-                Err(e) => {
-                    self.edit_target_html(
-                        &target,
-                        &format!(
-                            "❌ Gagal mengunduh video: <code>{}</code>\n🔗 <a href=\"{watch_url}\">Buka di YouTube</a>",
-                            escape_html(&e.to_string())
-                        ),
-                        None,
-                    )
-                    .await;
-                    return;
-                }
-            };
-            let bytes = tokio::fs::read(vid_tmp.path()).await.unwrap_or_default();
-            let clean_name = sanitize_filename(&stream.title, &video_id);
-            (bytes, format!("{clean_name}.mp4"), "video")
-        };
 
         if file_bytes.is_empty() {
             self.edit_target_html(&target, "❌ File media kosong.", None).await;
@@ -698,14 +718,14 @@ impl BotManager {
         });
         if media_type == "video" {
             media_obj["supports_streaming"] = json!(true);
-            if stream.duration_secs > 0 {
-                media_obj["duration"] = json!(stream.duration_secs);
+            if meta_dur_secs > 0 {
+                media_obj["duration"] = json!(meta_dur_secs);
             }
         } else {
-            media_obj["title"] = json!(stream.title);
-            media_obj["performer"] = json!(stream.channel);
-            if stream.duration_secs > 0 {
-                media_obj["duration"] = json!(stream.duration_secs);
+            media_obj["title"] = json!(meta_title);
+            media_obj["performer"] = json!(meta_channel);
+            if meta_dur_secs > 0 {
+                media_obj["duration"] = json!(meta_dur_secs);
             }
         }
 

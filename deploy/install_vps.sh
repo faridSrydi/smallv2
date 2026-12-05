@@ -153,6 +153,8 @@ case "\${1:-help}" in
     echo "🔄 Memperbarui vc-sidecar & templates..."
     curl -fsSL "https://raw.githubusercontent.com/\${REPO}/main/vc-sidecar/app.py" -o /opt/cilik-v2/vc-sidecar/app.py || true
     curl -fsSL "https://raw.githubusercontent.com/\${REPO}/main/vc-sidecar/manager.py" -o /opt/cilik-v2/vc-sidecar/manager.py || true
+    curl -fsSL "https://raw.githubusercontent.com/\${REPO}/main/vc-sidecar/requirements.txt" -o /opt/cilik-v2/vc-sidecar/requirements.txt || true
+    /opt/cilik-v2/vc-sidecar/.venv/bin/pip install -q --upgrade yt-dlp gallery-dl || true
     curl -fsSL "https://raw.githubusercontent.com/\${REPO}/main/templates/login.html" -o /opt/cilik-v2/templates/login.html || true
     curl -fsSL "https://raw.githubusercontent.com/\${REPO}/main/templates/dashboard.html" -o /opt/cilik-v2/templates/dashboard.html || true
     chown -R cilik:cilik /opt/cilik-v2/vc-sidecar/app.py /opt/cilik-v2/vc-sidecar/manager.py /opt/cilik-v2/templates/ 2>/dev/null || true
