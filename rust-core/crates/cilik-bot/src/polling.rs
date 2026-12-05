@@ -1615,6 +1615,8 @@ impl BotManager {
                         "cancel",
                         0,
                         "Salah User / Buyer Gajadi",
+                        chat_id,
+                        msg_id,
                     )
                     .await
                 {
@@ -1691,7 +1693,8 @@ impl BotManager {
                 "🔢 <b>Pilih Durasi yang Benar</b>\n\n\
                  • <b>Transaksi:</b> <code>{}</code>\n\
                  • <b>Durasi Saat Ini:</b> <code>{} bulan</code> (<code>{}</code>)\n\n\
-                 Pilih durasi baru (userbot buyer tidak perlu login ulang):",
+                 <i>• Tambah bulan: langsung diproses otomatis.\n\
+                 • Kurangi bulan: butuh 1-klik persetujuan Owner.</i>",
                 escape_html(&tx.transaction_id),
                 tx.months,
                 cilik_db::format_idr(tx.price),
@@ -1717,6 +1720,84 @@ impl BotManager {
                         .await;
                     return;
                 }
+                if tx.status != "Success" {
+                    self.answer_callback(
+                        cb_id,
+                        &format!("ℹ️ Transaksi sudah berstatus {}.", tx.status),
+                        true,
+                    )
+                    .await;
+                    return;
+                }
+                if !(tx.settlement_status.is_empty() || tx.settlement_status == "Unpaid") {
+                    self.answer_callback(
+                        cb_id,
+                        &format!(
+                            "⚠️ Transaksi sudah masuk setoran ({}) sehingga tidak bisa diubah.",
+                            tx.settlement_status
+                        ),
+                        true,
+                    )
+                    .await;
+                    return;
+                }
+
+                // Increasing duration (`new_m > tx.months`) or Owner direct edit -> apply IMMEDIATELY without approval!
+                if new_m > tx.months || actor_id == self.config.owner_id {
+                    let old_m = tx.months;
+                    let old_p = tx.price;
+                    match self
+                        .execute_change_transaction_months(&tx.transaction_id, new_m)
+                        .await
+                    {
+                        Ok((updated_tx, _delta, _new_exp)) => {
+                            let _ = self
+                                .db
+                                .record_auto_upgrade_adjustment(&updated_tx, old_m, old_p)
+                                .await;
+                            self.answer_callback(
+                                cb_id,
+                                &format!(
+                                    "✅ Durasi diubah ke {} bulan ({})!",
+                                    updated_tx.months,
+                                    cilik_db::format_idr(updated_tx.price)
+                                ),
+                                true,
+                            )
+                            .await;
+                            let note = format!(
+                                "✨ <i>Durasi diperbarui: {} bln → {} bln ({})</i>",
+                                old_m,
+                                updated_tx.months,
+                                cilik_db::format_idr(updated_tx.price)
+                            );
+                            let (html, markup) = self
+                                .build_transaction_receipt_view_with_note(&updated_tx, Some(&note))
+                                .await;
+                            self.edit_target_html(&target, &html, Some(markup)).await;
+                            if self.config.logs_database_ubot != 0 {
+                                let log_msg = format!(
+                                    "✨ <b>TAMBAH DURASI</b>\nSeller: <b>{}</b> (<code>{}</code>)\nTransaksi: <code>{}</code>\nTarget: <code>{}</code>\nDurasi: <code>{} bln ({})</code> → <b><code>{} bln ({})</code></b>",
+                                    escape_html(&updated_tx.seller_name),
+                                    escape_html(&updated_tx.seller_id),
+                                    escape_html(&updated_tx.transaction_id),
+                                    updated_tx.target_user_id,
+                                    old_m,
+                                    cilik_db::format_idr(old_p),
+                                    updated_tx.months,
+                                    cilik_db::format_idr(updated_tx.price),
+                                );
+                                let _ = self.send_html(self.config.logs_database_ubot, &log_msg).await;
+                            }
+                        }
+                        Err(e) => {
+                            self.answer_callback(cb_id, &format!("⚠️ {e}"), true).await;
+                        }
+                    }
+                    return;
+                }
+
+                // Reducing duration (`new_m < tx.months`) -> requires 1-click Owner approval
                 let buyer_has_ubot = self.db.get_ubot(tx.target_user_id).await.ok().flatten().is_some();
                 match self
                     .db
@@ -1725,6 +1806,8 @@ impl BotManager {
                         "change_months",
                         new_m,
                         &format!("Koreksi durasi {} -> {} bulan", tx.months, new_m),
+                        chat_id,
+                        msg_id,
                     )
                     .await
                 {
@@ -1831,6 +1914,7 @@ impl BotManager {
                                 escape_html(&done_adj.resolved_at),
                             );
                             self.edit_target_html(&target, &done_html, None).await;
+                            self.update_origin_adjustment_message(&done_adj, true).await;
                             self.notify_seller_adjustment_result(&done_adj, true).await;
                         }
                     }
@@ -1858,6 +1942,7 @@ impl BotManager {
                             escape_html(&rej_adj.resolved_at),
                         );
                         self.edit_target_html(&target, &rej_html, None).await;
+                        self.update_origin_adjustment_message(&rej_adj, false).await;
                         self.notify_seller_adjustment_result(&rej_adj, false).await;
                     }
                     Err(e) => {
@@ -2930,6 +3015,14 @@ impl BotManager {
         &self,
         tx: &cilik_db::SellerTransaction,
     ) -> (String, Value) {
+        self.build_transaction_receipt_view_with_note(tx, None).await
+    }
+
+    async fn build_transaction_receipt_view_with_note(
+        &self,
+        tx: &cilik_db::SellerTransaction,
+        note_html: Option<&str>,
+    ) -> (String, Value) {
         let exp_str = self
             .db
             .get_date_end(tx.target_user_id)
@@ -2944,12 +3037,15 @@ impl BotManager {
         } else {
             bot_uname
         };
+        let note_block = note_html
+            .map(|n| format!("\n{n}"))
+            .unwrap_or_default();
         let html = format!(
             "✅ Done!\n\n\
              User ID: <code>{}</code>\n\
              Plan: <b>{}</b> | <code>{} bulan</code>\n\
              Expired: <code>{exp_str}</code>\n\
-             ID Transaksi: <code>{}</code>\n\n\
+             ID Transaksi: <code>{}</code>{note_block}\n\n\
              Buat di @{bot_tag}",
             tx.target_user_id,
             escape_html(&tx.plan),
@@ -2963,6 +3059,60 @@ impl BotManager {
             ]]
         });
         (html, markup)
+    }
+
+    /// Update the original seller-group message (that showed `⏳ Menunggu Persetujuan...`)
+    /// once Owner approves or rejects from either Telegram PM or Admin Portal.
+    pub async fn update_origin_adjustment_message(
+        &self,
+        adj: &cilik_db::SellerAdjustment,
+        approved: bool,
+    ) {
+        if adj.origin_chat_id == 0 || adj.origin_message_id == 0 {
+            return;
+        }
+        let target = EditTarget::Chat {
+            chat_id: adj.origin_chat_id,
+            message_id: adj.origin_message_id,
+        };
+        if approved {
+            if adj.kind == "change_months" {
+                if let Ok(Some(tx)) = self.db.get_transaction_by_id(&adj.transaction_id).await {
+                    let note = format!(
+                        "✅ <i>Durasi disetujui Owner: {} bln → {} bln ({})</i>",
+                        adj.old_months,
+                        adj.new_months,
+                        cilik_db::format_idr(adj.new_price)
+                    );
+                    let (html, markup) = self
+                        .build_transaction_receipt_view_with_note(&tx, Some(&note))
+                        .await;
+                    self.edit_target_html(&target, &html, Some(markup)).await;
+                }
+            } else {
+                let html = format!(
+                    "↩️ <b>TRANSAKSI DIBATALKAN (DISETUJUI OWNER)</b>\n\n\
+                     • <b>ID Transaksi:</b> <code>{}</code>\n\
+                     • <b>Target:</b> <code>{}</code>\n\
+                     • <b>Plan:</b> <b>{}</b> | <code>{} bulan</code> (<code>{}</code> → <code>Rp0</code>)\n\
+                     • <b>Dikonfirmasi:</b> <code>{}</code>\n\n\
+                     <i>Akses &amp; masa aktif user tujuan telah dicabut kembali.</i>",
+                    escape_html(&adj.transaction_id),
+                    adj.target_user_id,
+                    escape_html(&adj.plan.to_uppercase()),
+                    adj.old_months,
+                    cilik_db::format_idr(adj.old_price),
+                    escape_html(&adj.resolved_at),
+                );
+                self.edit_target_html(&target, &html, None).await;
+            }
+        } else if let Ok(Some(tx)) = self.db.get_transaction_by_id(&adj.transaction_id).await {
+            let note = "❌ <i>Pengajuan koreksi/pembatalan ditolak oleh Owner.</i>";
+            let (html, markup) = self
+                .build_transaction_receipt_view_with_note(&tx, Some(note))
+                .await;
+            self.edit_target_html(&target, &html, Some(markup)).await;
+        }
     }
 
     /// Notify Owner via Telegram PM when a seller requests transaction cancellation or duration change.

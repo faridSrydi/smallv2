@@ -396,9 +396,52 @@ pub fn is_known_command(name: &str) -> bool {
 }
 
 /// Main command dispatcher routing all Wave-1 & Wave-2 plugins.
+/// Map any userbot command name to its human-readable Plugin / Module category for dashboard analytics.
+pub fn command_plugin_category(cmd: &str) -> &'static str {
+    match cmd.trim().trim_start_matches('.').to_ascii_lowercase().as_str() {
+        "copy" | "copyme" | "mcopy" | "scopy" | "send" | "sendme" | "cancelcopy" => {
+            "Copy & Media"
+        }
+        "startvc" | "stopvc" | "vctitle" | "judulos" | "joinvc" | "naik" | "gbut" | "runyek"
+        | "leavevc" | "turun" | "end" => "Voice Chat",
+        "gcast" | "gikes" | "cancelgcast" | "addbl" | "delbl" | "listbl" => "Gcast & Blacklist",
+        "del" | "purge" | "pin" | "unpin" | "kick" | "ban" | "unban" | "mute" | "unmute"
+        | "zombies" | "join" | "leave" | "kickme" => "Admin & Moderasi",
+        "afk" | "unafk" | "pmpermit" | "ok" | "approve" | "no" | "disapprove" => {
+            "AFK & PM Permit"
+        }
+        "save" | "addnote" | "get" | "sget" | "notes" | "clear" | "delnote" | "delallnote"
+        | "filter" | "filters" | "stop" | "addsudo" | "delsudo" | "listsudo" | "mdhelp"
+        | "markdownhelp" => "Notes, Filter & Sudo",
+        "ping" | "setemoji" | "alive" | "help" | "menu" | "prefix" | "setprefix" | "id"
+        | "whois" | "info" | "tagall" | "canceltag" | "batal" | "spam" | "dspam" | "tr"
+        | "translate" | "saran" => "Core Tools",
+        "autoreact" | "delreact" | "listreact" | "lock" | "unlock" | "locks" | "staff"
+        | "admins" | "invite" | "stats" => "AutoReact & Grup",
+        "hitung" | "calc" | "calculator" | "kalkulator" | "font" | "qrgen" | "remind"
+        | "reminder" | "remindme" | "reminderme" | "sremind" | "sreminder" | "sremindme"
+        | "sreminderme" | "price" | "conv" | "convert" | "adzan" | "tgm" | "ai" | "ask"
+        | "openai" | "limit" | "sg" | "cilikai" => "AI & Utilitas",
+        "p" | "l" | "hai" | "hay" | "lipkol" | "love" | "lope" | "sayang" | "cinta" | "dino"
+        | "heli" | "babi" | "santet" | "addanim" | "delanim" | "listanim" => "Fun & Animasi",
+        "dl" | "pic" | "vid" | "video" | "song" | "lagu" => "Downloader & Media",
+        "togif" | "tomp3" | "toaudio" | "toogg" | "tovoice" | "tosticker" | "toimg" | "toimage"
+        | "mtoi" | "kang" | "tiny" | "mmf" | "stt" | "packinfo" | "q" | "carbon" | "rmbg"
+        | "ocr" | "qrread" | "write" | "nulis" | "tulis" | "bon" | "nota" | "tolink"
+        | "totext" | "pdftoimg" | "imgtopdf" => "Sticker & Editing",
+        "logs" | "logdel" | "setlogs" | "setting" | "addpost" | "delpost" | "listpost"
+        | "getpost" | "post" | "msg" | "asupan" | "ayang" | "ayang2" | "suit" | "uno" => {
+            "Social, Logger & Games"
+        }
+        _ => "Lainnya",
+    }
+}
+
 pub async fn dispatch_command(ctx: CommandContext<'_>) {
     let name = ctx.cmd.name.clone();
     if is_known_command(&name) {
+        let plugin = command_plugin_category(&name);
+        tracing::info!(user_id = ctx.user_id, cmd = %name, plugin, "Command executed");
         let _ = ctx.mgr.db().increment_top_cmd(&name).await;
     }
 

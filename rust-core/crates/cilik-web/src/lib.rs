@@ -21,7 +21,8 @@ use cilik_plugins::ClientManager;
 use cilik_vc_client::VcSidecarClient;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
@@ -39,6 +40,7 @@ pub struct WebState {
     pub bot: BotManager,
     pub vc_client: VcSidecarClient,
     pub log_tx: broadcast::Sender<String>,
+    pub log_history: Arc<Mutex<VecDeque<String>>>,
 }
 
 pub fn build_router(state: WebState) -> Router {
@@ -73,6 +75,7 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/sales/export", get(sales_api::api_sales_export))
         // Admin System & Clients
         .route("/api/system/stats", get(api_system_stats))
+        .route("/api/system/logs", get(api_system_logs))
         .route("/api/clients", get(api_get_clients))
         .route("/api/clients/action", post(api_client_action))
         .route("/api/clients/expiry", post(api_client_expiry))
@@ -390,7 +393,57 @@ async fn api_system_stats(
     let active_clients = st.clients.active_count();
     let total_clients = all_bots.len();
     let offline_clients = total_clients.saturating_sub(active_clients);
-    let top_commands = st.db.get_top_commands(10).await.unwrap_or_default();
+    let raw_top_cmds = st.db.get_top_commands(50).await.unwrap_or_default();
+    let total_cmd_executions: i64 = raw_top_cmds.iter().map(|c| c.count).sum();
+
+    let mut plugin_agg: HashMap<&'static str, (i64, usize)> = HashMap::new();
+    let top_commands: Vec<Value> = raw_top_cmds
+        .iter()
+        .enumerate()
+        .map(|(idx, item)| {
+            let plugin = cilik_plugins::plugins::command_plugin_category(&item.cmd);
+            let ent = plugin_agg.entry(plugin).or_insert((0, 0));
+            ent.0 += item.count;
+            ent.1 += 1;
+            let share_pct = if total_cmd_executions > 0 {
+                ((item.count as f64 / total_cmd_executions as f64) * 1000.0).round() / 10.0
+            } else {
+                0.0
+            };
+            json!({
+                "rank": idx + 1,
+                "cmd": item.cmd,
+                "plugin": plugin,
+                "count": item.count,
+                "share_pct": share_pct,
+            })
+        })
+        .collect();
+
+    let mut plugin_rows: Vec<(&'static str, i64, usize)> = plugin_agg
+        .into_iter()
+        .map(|(p, (cnt, uniq))| (p, cnt, uniq))
+        .collect();
+    plugin_rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    let top_plugins: Vec<Value> = plugin_rows
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (plugin, count, commands_count))| {
+            let share_pct = if total_cmd_executions > 0 {
+                ((count as f64 / total_cmd_executions as f64) * 1000.0).round() / 10.0
+            } else {
+                0.0
+            };
+            json!({
+                "rank": idx + 1,
+                "plugin": plugin,
+                "commands_count": commands_count,
+                "count": count,
+                "share_pct": share_pct,
+            })
+        })
+        .collect();
+
     let tunnel_url = st
         .db
         .get_var("SYSTEM", "WEB_APP_URL")
@@ -431,7 +484,9 @@ async fn api_system_stats(
         "total_clients": total_clients,
         "prem_count": prem_list.len(),
         "revoked_count": revoked_list.len(),
+        "total_cmd_executions": total_cmd_executions,
         "top_commands": top_commands,
+        "top_plugins": top_plugins,
         "plan_stats": { "small": plan_small, "pro": plan_pro },
         "exp_buckets": {
             "expired": exp_expired,
@@ -856,6 +911,19 @@ async fn api_broadcast(
 
 // ==================== AUTHENTICATED WEBSOCKET LIVE LOGS ====================
 
+async fn api_system_logs(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_admin(&st, &headers)?;
+    let lines: Vec<String> = st
+        .log_history
+        .lock()
+        .map(|g| g.iter().cloned().collect())
+        .unwrap_or_default();
+    Ok(Json(json!({ "success": true, "lines": lines })))
+}
+
 async fn ws_logs(
     State(st): State<WebState>,
     headers: HeaderMap,
@@ -865,14 +933,69 @@ async fn ws_logs(
         return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
     }
     let rx = st.log_tx.subscribe();
-    ws.on_upgrade(move |socket| handle_ws_logs(socket, rx))
+    let history: Vec<String> = st
+        .log_history
+        .lock()
+        .map(|g| g.iter().cloned().collect())
+        .unwrap_or_default();
+    ws.on_upgrade(move |socket| handle_ws_logs(socket, rx, history))
 }
 
-async fn handle_ws_logs(mut socket: WebSocket, mut rx: broadcast::Receiver<String>) {
-    while let Ok(line) = rx.recv().await {
-        let payload = serde_json::to_string(&line).unwrap_or(line);
-        if socket.send(Message::Text(payload.into())).await.is_err() {
-            break;
+async fn handle_ws_logs(
+    mut socket: WebSocket,
+    mut rx: broadcast::Receiver<String>,
+    history: Vec<String>,
+) {
+    let replayed = history.len();
+    for line in history {
+        if socket.send(Message::Text(line.into())).await.is_err() {
+            return;
+        }
+    }
+    let banner = format!(
+        "[SYSTEM] Live Console terhubung (memuat {replayed} baris log terbaru — streaming real-time aktif)"
+    );
+    if socket.send(Message::Text(banner.into())).await.is_err() {
+        return;
+    }
+
+    let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(20));
+    heartbeat.tick().await;
+
+    loop {
+        tokio::select! {
+            recv = rx.recv() => {
+                match recv {
+                    Ok(line) => {
+                        if socket.send(Message::Text(line.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        let warn_line = format!("[WARN] Melewati {skipped} baris log karena antrean penuh.");
+                        if socket.send(Message::Text(warn_line.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            _ = heartbeat.tick() => {
+                if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    break;
+                }
+            }
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(Message::Ping(p))) => {
+                        if socket.send(Message::Pong(p)).await.is_err() {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 }

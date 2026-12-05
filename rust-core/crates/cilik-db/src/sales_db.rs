@@ -89,10 +89,12 @@ pub struct SellerAdjustment {
     pub old_price: i64,
     pub new_price: i64, // 0 if cancel
     pub reason: String,
-    pub status: String, // "Pending" | "Approved" | "Rejected" | "AutoUndone"
+    pub status: String, // "Pending" | "Approved" | "Rejected" | "AutoUndone" | "AutoUpgraded"
     pub requested_at: String,
     pub resolved_at: String,
     pub created_ts: i64,
+    pub origin_chat_id: i64,
+    pub origin_message_id: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -440,6 +442,8 @@ fn doc_adjustment(d: &Document) -> SellerAdjustment {
         requested_at: d.get_str("requested_at").unwrap_or("").to_string(),
         resolved_at: d.get_str("resolved_at").unwrap_or("").to_string(),
         created_ts: doc_i64(d, "created_ts"),
+        origin_chat_id: doc_i64(d, "origin_chat_id"),
+        origin_message_id: doc_i64(d, "origin_message_id"),
     }
 }
 
@@ -1342,12 +1346,15 @@ impl AppDatabase {
     }
 
     /// Create a Pending cancel or duration-change request for Owner 1-click approval.
+    #[allow(clippy::too_many_arguments)]
     pub async fn create_adjustment_request(
         &self,
         transaction_id: &str,
         kind: &str,
         new_months: i64,
         reason: &str,
+        origin_chat_id: i64,
+        origin_message_id: i64,
     ) -> Result<SellerAdjustment> {
         let Some(tx) = self.get_transaction_by_id(transaction_id).await? else {
             anyhow::bail!("Transaksi tidak ditemukan.");
@@ -1413,6 +1420,8 @@ impl AppDatabase {
             requested_at,
             resolved_at: String::new(),
             created_ts: now_utc.timestamp(),
+            origin_chat_id,
+            origin_message_id,
         };
 
         self.seller_adjustments_coll()
@@ -1435,6 +1444,8 @@ impl AppDatabase {
                 "requested_at": &adj.requested_at,
                 "resolved_at": &adj.resolved_at,
                 "created_ts": adj.created_ts,
+                "origin_chat_id": adj.origin_chat_id,
+                "origin_message_id": adj.origin_message_id,
             })
             .await?;
 
@@ -1474,6 +1485,8 @@ impl AppDatabase {
             requested_at: now_str.clone(),
             resolved_at: now_str,
             created_ts: now_utc.timestamp(),
+            origin_chat_id: 0,
+            origin_message_id: 0,
         };
 
         self.seller_adjustments_coll()
@@ -1496,6 +1509,74 @@ impl AppDatabase {
                 "requested_at": &adj.requested_at,
                 "resolved_at": &adj.resolved_at,
                 "created_ts": adj.created_ts,
+                "origin_chat_id": 0_i64,
+                "origin_message_id": 0_i64,
+            })
+            .await?;
+
+        Ok(adj)
+    }
+
+    /// Audit log entry for instant duration increase (`new_months > old_months`) applied without Owner approval.
+    pub async fn record_auto_upgrade_adjustment(
+        &self,
+        tx: &SellerTransaction,
+        old_months: i64,
+        old_price: i64,
+    ) -> Result<SellerAdjustment> {
+        let seq = self.next_sequence("adjustment_id").await?;
+        let adjustment_id = format!("ADJ-{seq:04}");
+        let now_utc = Utc::now();
+        let now_str = now_utc
+            .with_timezone(&Jakarta)
+            .format("%Y-%m-%d %H:%M:%S WIB")
+            .to_string();
+
+        let adj = SellerAdjustment {
+            adjustment_id,
+            transaction_id: tx.transaction_id.clone(),
+            seller_id: tx.seller_id.clone(),
+            seller_name: tx.seller_name.clone(),
+            seller_telegram_id: tx.seller_telegram_id,
+            target_user_id: tx.target_user_id,
+            target_username: tx.target_username.clone(),
+            plan: tx.plan.clone(),
+            kind: "change_months".to_string(),
+            old_months,
+            new_months: tx.months,
+            old_price,
+            new_price: tx.price,
+            reason: format!("Tambah durasi langsung {} -> {} bulan", old_months, tx.months),
+            status: "AutoUpgraded".to_string(),
+            requested_at: now_str.clone(),
+            resolved_at: now_str,
+            created_ts: now_utc.timestamp(),
+            origin_chat_id: 0,
+            origin_message_id: 0,
+        };
+
+        self.seller_adjustments_coll()
+            .insert_one(doc! {
+                "adjustment_id": &adj.adjustment_id,
+                "transaction_id": &adj.transaction_id,
+                "seller_id": &adj.seller_id,
+                "seller_name": &adj.seller_name,
+                "seller_telegram_id": adj.seller_telegram_id,
+                "target_user_id": adj.target_user_id,
+                "target_username": &adj.target_username,
+                "plan": &adj.plan,
+                "kind": &adj.kind,
+                "old_months": adj.old_months,
+                "new_months": adj.new_months,
+                "old_price": adj.old_price,
+                "new_price": adj.new_price,
+                "reason": &adj.reason,
+                "status": &adj.status,
+                "requested_at": &adj.requested_at,
+                "resolved_at": &adj.resolved_at,
+                "created_ts": adj.created_ts,
+                "origin_chat_id": 0_i64,
+                "origin_message_id": 0_i64,
             })
             .await?;
 

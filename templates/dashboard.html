@@ -254,10 +254,12 @@
             overflow-y: auto;
             border: 1px solid #1e3a5f;
         }
-        .log-line { word-break: break-word; padding: 2px 0; border-bottom: 1px solid rgba(56, 189, 248, 0.08); }
+        .log-line { word-break: break-word; padding: 2px 0; border-bottom: 1px solid rgba(56, 189, 248, 0.08); font-size: 11.8px; }
         .log-err { color: #fca5a5; }
         .log-warn { color: #fde68a; }
         .log-info { color: #7dd3fc; }
+        .log-sys { color: #6ee7b7; font-weight: 600; }
+        .log-dbg { color: #94a3b8; }
 
         .tab-pane-custom { display: none; }
         .tab-pane-custom.active { display: block; }
@@ -510,32 +512,92 @@
             <div class="row g-3 mb-3">
                 <div class="col-lg-7">
                     <div class="card-panel">
-                        <h6 class="mb-1"><i class="bi bi-bar-chart-steps text-primary me-1"></i> Top 10 Perintah Populer</h6>
+                        <h6 class="mb-1"><i class="bi bi-bar-chart-steps text-primary me-1"></i> Top 15 Perintah Populer</h6>
                         <div class="text-muted small mb-3">Perintah userbot yang paling sering digunakan (Diagram Batang)</div>
                         <div class="chart-box-tall"><canvas id="chartBarCommands"></canvas></div>
                     </div>
                 </div>
                 <div class="col-lg-5">
                     <div class="card-panel">
-                        <h6 class="mb-1"><i class="bi bi-calendar2-range-fill text-primary me-1"></i> Sisa Masa Aktif Client</h6>
-                        <div class="text-muted small mb-3">Distribusi masa berlaku akun userbot (Diagram Batang)</div>
-                        <div class="chart-box-tall"><canvas id="chartBarExpiry"></canvas></div>
+                        <h6 class="mb-1"><i class="bi bi-puzzle-fill text-primary me-1"></i> Distribusi Plugin / Modul Populer</h6>
+                        <div class="text-muted small mb-3">Proporsi pemakaian per kategori plugin (Diagram Lingkaran)</div>
+                        <div class="chart-box-tall"><canvas id="chartPiePlugins"></canvas></div>
                     </div>
                 </div>
             </div>
 
-            <div class="row g-3">
+            <!-- Daftar Lengkap Command & Plugin Paling Sering Dipakai -->
+            <div class="card-panel mb-3">
+                <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+                    <div>
+                        <h6 class="mb-0"><i class="bi bi-list-ol text-primary me-1"></i> Statistik Daftar Command &amp; Plugin Populer</h6>
+                        <div class="small text-muted">
+                            Total Eksekusi: <b id="cmdStatTotal">0</b> • Command Aktif: <b id="cmdStatUniq">0</b> • Plugin Terpopuler: <b id="cmdStatTopPlugin">-</b>
+                        </div>
+                    </div>
+                    <div class="d-flex gap-2 align-items-center flex-wrap">
+                        <input type="text" id="cmdStatSearch" class="form-control form-control-sm rounded-3" style="width:190px;" placeholder="Cari command / plugin..." oninput="renderCmdPluginTables()">
+                        <div class="btn-group btn-group-sm" role="group">
+                            <button class="btn btn-outline-blue active" id="btnRankCmds" onclick="switchCmdRankTab('cmds')"><i class="bi bi-terminal me-1"></i> Daftar Command</button>
+                            <button class="btn btn-outline-blue" id="btnRankPlugins" onclick="switchCmdRankTab('plugins')"><i class="bi bi-puzzle me-1"></i> Daftar Plugin</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="paneRankCmds" class="table-responsive" style="max-height:380px;overflow-y:auto;">
+                    <table class="table table-hover align-middle mb-0">
+                        <thead>
+                            <tr>
+                                <th style="width:70px;">Rank</th>
+                                <th>Command</th>
+                                <th>Plugin / Modul</th>
+                                <th style="width:120px;">Total Dipakai</th>
+                                <th style="width:220px;">Proporsi</th>
+                            </tr>
+                        </thead>
+                        <tbody id="topCmdsTbody">
+                            <tr><td colspan="5" class="text-center text-muted py-4">Memuat statistik command...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+
+                <div id="paneRankPlugins" class="table-responsive d-none" style="max-height:380px;overflow-y:auto;">
+                    <table class="table table-hover align-middle mb-0">
+                        <thead>
+                            <tr>
+                                <th style="width:70px;">Rank</th>
+                                <th>Nama Plugin / Modul</th>
+                                <th style="width:140px;">Command Aktif</th>
+                                <th style="width:130px;">Total Dipakai</th>
+                                <th style="width:220px;">Proporsi</th>
+                            </tr>
+                        </thead>
+                        <tbody id="topPluginsTbody">
+                            <tr><td colspan="5" class="text-center text-muted py-4">Memuat statistik plugin...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="row g-3 mb-3">
                 <div class="col-lg-5">
                     <div class="card-panel">
+                        <h6 class="mb-1"><i class="bi bi-calendar2-range-fill text-primary me-1"></i> Sisa Masa Aktif Client</h6>
+                        <div class="text-muted small mb-3">Distribusi masa berlaku akun userbot (Diagram Batang)</div>
+                        <div class="chart-box"><canvas id="chartBarExpiry"></canvas></div>
+                    </div>
+                </div>
+                <div class="col-lg-3">
+                    <div class="card-panel">
                         <h6 class="mb-1"><i class="bi bi-hdd-stack-fill text-primary me-1"></i> Pemakaian Disk (/)</h6>
-                        <div class="text-muted small mb-3">Disk Terpakai vs Tersedia dalam GB (Diagram Lingkaran)</div>
+                        <div class="text-muted small mb-3">Disk Terpakai vs Tersedia (GB)</div>
                         <div class="chart-box"><canvas id="chartPieDisk"></canvas></div>
                     </div>
                 </div>
-                <div class="col-lg-7">
+                <div class="col-lg-4">
                     <div class="card-panel">
-                        <h6 class="mb-1"><i class="bi bi-speedometer2 text-primary me-1"></i> Perbandingan Beban Resource</h6>
-                        <div class="text-muted small mb-3">Persentase beban CPU, RAM, dan Disk saat ini (Diagram Batang)</div>
+                        <h6 class="mb-1"><i class="bi bi-speedometer2 text-primary me-1"></i> Beban Resource Server</h6>
+                        <div class="text-muted small mb-3">Persentase CPU, RAM, dan Disk</div>
                         <div class="chart-box"><canvas id="chartBarResources"></canvas></div>
                     </div>
                 </div>
@@ -676,13 +738,23 @@
         <section id="tab-logs" class="tab-pane-custom">
             <div class="card-panel">
                 <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
-                    <div class="d-flex align-items-center gap-2">
+                    <div class="d-flex align-items-center gap-2 flex-wrap">
                         <h6 class="mb-0"><i class="bi bi-terminal-fill text-primary me-1"></i> Live Server Logs</h6>
                         <span id="wsStatus" class="status-pill pill-gray">Disconnected</span>
+                        <span id="logLineCount" class="status-pill pill-blue">0 baris</span>
                     </div>
                     <div class="d-flex gap-2 align-items-center flex-wrap">
+                        <select id="logLevelFilter" class="form-select form-select-sm" style="width:125px;border-radius:8px;" onchange="renderLogs()">
+                            <option value="all">Semua Level</option>
+                            <option value="error">ERROR</option>
+                            <option value="warn">WARN</option>
+                            <option value="info">INFO</option>
+                            <option value="debug">DEBUG</option>
+                        </select>
                         <input type="text" id="logFilter" class="form-control form-control-sm" style="width:180px;border-radius:8px;" placeholder="Filter log..." oninput="renderLogs()">
+                        <button id="btnAutoScroll" class="btn btn-outline-blue btn-sm active" onclick="toggleAutoScroll()"><i class="bi bi-arrow-down-circle"></i> Auto-Scroll</button>
                         <button id="btnPauseLog" class="btn btn-outline-blue btn-sm" onclick="togglePauseLog()"><i class="bi bi-pause-fill"></i> Pause</button>
+                        <button class="btn btn-outline-blue btn-sm" onclick="reconnectLogsWs()" title="Muat Ulang / Reconnect"><i class="bi bi-arrow-clockwise"></i></button>
                         <button class="btn btn-outline-danger btn-sm" onclick="clearLogs()"><i class="bi bi-trash"></i> Clear</button>
                     </div>
                 </div>
@@ -1738,9 +1810,10 @@
             options: { responsive: true, maintainAspectRatio: false, cutout: '60%', plugins: { legend: { position: 'bottom' } } }
         });
 
-        // 5. Bar: Top 10 Commands
-        const cmdLabels = cmds.length ? cmds.map(c => c.command || c[0] || '-') : ['Belum ada data'];
-        const cmdCounts = cmds.length ? cmds.map(c => c.count ?? c[1] ?? 0) : [0];
+        // 5. Bar: Top 15 Commands (fixes `cmd` key & renders real command names!)
+        const top15 = cmds.slice(0, 15);
+        const cmdLabels = top15.length ? top15.map(c => '.' + (c.cmd || c.command || c[0] || '-')) : ['Belum ada data'];
+        const cmdCounts = top15.length ? top15.map(c => c.count ?? c[1] ?? 0) : [0];
         upsertChart('barCmd', 'chartBarCommands', {
             type: 'bar',
             data: {
@@ -1750,7 +1823,7 @@
                     data: cmdCounts,
                     backgroundColor: '#2563eb',
                     borderRadius: 7,
-                    maxBarThickness: 36
+                    maxBarThickness: 28
                 }]
             },
             options: {
@@ -1761,6 +1834,30 @@
                 scales: { x: { beginAtZero: true, ticks: { precision: 0 } } }
             }
         });
+
+        // 5b. Doughnut: Top Plugins / Modules
+        const plugins = data.top_plugins || [];
+        const pluginColors = ['#2563eb', '#0284c7', '#0ea5e9', '#38bdf8', '#1d4ed8', '#0369a1', '#60a5fa', '#1e40af', '#7dd3fc', '#93c5fd', '#0c4a6e', '#10b981', '#64748b'];
+        upsertChart('piePlugins', 'chartPiePlugins', {
+            type: 'doughnut',
+            data: {
+                labels: plugins.length ? plugins.map(p => p.plugin) : ['Belum ada data'],
+                datasets: [{
+                    data: plugins.length ? plugins.map(p => p.count) : [1],
+                    backgroundColor: plugins.length ? plugins.map((_, i) => pluginColors[i % pluginColors.length]) : ['#cbd5e1'],
+                    borderColor: '#fff',
+                    borderWidth: 2
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                cutout: '58%',
+                plugins: { legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 11 } } } }
+            }
+        });
+
+        renderCmdPluginTables(data);
 
         // 6. Bar: Sisa Masa Aktif
         upsertChart('barExp', 'chartBarExpiry', {
@@ -1974,9 +2071,117 @@
         if (r) { showToast(r.message, r.success); loadSuggestions(); }
     }
 
+    function switchCmdRankTab(tab) {
+        document.getElementById('btnRankCmds').classList.toggle('active', tab === 'cmds');
+        document.getElementById('btnRankPlugins').classList.toggle('active', tab === 'plugins');
+        document.getElementById('paneRankCmds').classList.toggle('d-none', tab !== 'cmds');
+        document.getElementById('paneRankPlugins').classList.toggle('d-none', tab !== 'plugins');
+    }
+
+    function renderCmdPluginTables(data) {
+        const src = data || cachedStats;
+        if (!src) return;
+        const cmds = src.top_commands || [];
+        const plugins = src.top_plugins || [];
+        const totalExec = Number(src.total_cmd_executions || cmds.reduce((a, c) => a + (c.count || 0), 0));
+        const q = (document.getElementById('cmdStatSearch')?.value || '').trim().toLowerCase();
+
+        const elTot = document.getElementById('cmdStatTotal');
+        const elUniq = document.getElementById('cmdStatUniq');
+        const elTopP = document.getElementById('cmdStatTopPlugin');
+        if (elTot) elTot.textContent = totalExec.toLocaleString('id-ID') + 'x';
+        if (elUniq) elUniq.textContent = cmds.length;
+        if (elTopP) elTopP.textContent = plugins.length ? `${plugins[0].plugin} (${plugins[0].count}x)` : '-';
+
+        const fCmds = q ? cmds.filter(c => String(c.cmd || '').toLowerCase().includes(q) || String(c.plugin || '').toLowerCase().includes(q)) : cmds;
+        const cmdTbody = document.getElementById('topCmdsTbody');
+        if (cmdTbody) {
+            cmdTbody.innerHTML = fCmds.length ? fCmds.map((c, idx) => {
+                const rank = c.rank || (idx + 1);
+                const pct = Number(c.share_pct ?? (totalExec > 0 ? ((c.count / totalExec) * 100).toFixed(1) : 0));
+                const badgeCls = rank === 1 ? 'pill-blue' : (rank <= 3 ? 'pill-sky' : 'pill-gray');
+                return `<tr>
+                    <td><span class="status-pill ${badgeCls}">#${rank}</span></td>
+                    <td><code class="fw-bold text-primary" style="font-size:13px;">.${escapeHtml(c.cmd || '-')}</code></td>
+                    <td><span class="status-pill pill-sky">${escapeHtml(c.plugin || 'Lainnya')}</span></td>
+                    <td class="fw-bold">${Number(c.count || 0).toLocaleString('id-ID')}x</td>
+                    <td>
+                        <div class="d-flex align-items-center gap-2">
+                            <div class="progress flex-grow-1" style="height:7px;background:#e0f2fe;">
+                                <div class="progress-bar" style="width:${Math.min(100, pct)}%;background:linear-gradient(90deg,#2563eb,#0ea5e9);"></div>
+                            </div>
+                            <span class="small text-muted" style="min-width:40px;text-align:right;">${pct}%</span>
+                        </div>
+                    </td>
+                </tr>`;
+            }).join('') : '<tr><td colspan="5" class="text-center text-muted py-4">Belum ada data pemakaian command.</td></tr>';
+        }
+
+        const fPlugins = q ? plugins.filter(p => String(p.plugin || '').toLowerCase().includes(q)) : plugins;
+        const pTbody = document.getElementById('topPluginsTbody');
+        if (pTbody) {
+            pTbody.innerHTML = fPlugins.length ? fPlugins.map((p, idx) => {
+                const rank = p.rank || (idx + 1);
+                const pct = Number(p.share_pct ?? (totalExec > 0 ? ((p.count / totalExec) * 100).toFixed(1) : 0));
+                const badgeCls = rank === 1 ? 'pill-blue' : (rank <= 3 ? 'pill-sky' : 'pill-gray');
+                return `<tr>
+                    <td><span class="status-pill ${badgeCls}">#${rank}</span></td>
+                    <td class="fw-semibold text-dark"><i class="bi bi-puzzle-fill text-primary me-1"></i>${escapeHtml(p.plugin)}</td>
+                    <td><span class="status-pill pill-gray">${p.commands_count || 0} command</span></td>
+                    <td class="fw-bold text-primary">${Number(p.count || 0).toLocaleString('id-ID')}x</td>
+                    <td>
+                        <div class="d-flex align-items-center gap-2">
+                            <div class="progress flex-grow-1" style="height:7px;background:#e0f2fe;">
+                                <div class="progress-bar" style="width:${Math.min(100, pct)}%;background:linear-gradient(90deg,#1d4ed8,#38bdf8);"></div>
+                            </div>
+                            <span class="small text-muted" style="min-width:40px;text-align:right;">${pct}%</span>
+                        </div>
+                    </td>
+                </tr>`;
+            }).join('') : '<tr><td colspan="5" class="text-center text-muted py-4">Belum ada data pemakaian plugin.</td></tr>';
+        }
+    }
+
     // ==================== LIVE LOGS WS ====================
-    function connectLogsWs() {
-        if (wsConn && wsConn.readyState === WebSocket.OPEN) return;
+    let logAutoScroll = true;
+    let wsReconnectTimer = null;
+
+    function pushLogLine(raw) {
+        let line = String(raw ?? '').trimEnd();
+        if (!line) return;
+        // Strip legacy accidental JSON quotes if ever present
+        if (line.startsWith('"') && line.endsWith('"')) {
+            try { line = JSON.parse(line); } catch (_) {}
+        }
+        if (logBuffer.length && logBuffer[logBuffer.length - 1] === line) return;
+        logBuffer.push(line);
+        if (logBuffer.length > 500) logBuffer.shift();
+    }
+
+    async function preloadLogHistory() {
+        try {
+            const res = await fetch('/api/system/logs');
+            if (res.status === 401) { window.location.href = '/login'; return; }
+            const data = await res.json();
+            if (data.success && Array.isArray(data.lines) && data.lines.length) {
+                if (logBuffer.length === 0) {
+                    data.lines.forEach(pushLogLine);
+                    renderLogs();
+                }
+            }
+        } catch (_) {}
+    }
+
+    function connectLogsWs(forceReconnect = false) {
+        if (wsReconnectTimer) { clearTimeout(wsReconnectTimer); wsReconnectTimer = null; }
+        if (forceReconnect && wsConn) {
+            try { wsConn.onclose = null; wsConn.close(); } catch (_) {}
+            wsConn = null;
+        }
+        if (wsConn && (wsConn.readyState === WebSocket.OPEN || wsConn.readyState === WebSocket.CONNECTING)) return;
+
+        preloadLogHistory();
+
         const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
         const badge = document.getElementById('wsStatus');
         badge.className = 'status-pill pill-sky';
@@ -1988,26 +2193,55 @@
         };
         wsConn.onmessage = (ev) => {
             if (logPaused) return;
-            logBuffer.push(ev.data);
-            if (logBuffer.length > 350) logBuffer.shift();
+            pushLogLine(ev.data);
             renderLogs();
+        };
+        wsConn.onerror = () => {
+            badge.className = 'status-pill pill-offline';
+            badge.textContent = 'Error / Reconnecting...';
         };
         wsConn.onclose = () => {
             badge.className = 'status-pill pill-offline';
             badge.textContent = 'Disconnected';
+            wsConn = null;
+            if (document.getElementById('tab-logs').classList.contains('active')) {
+                wsReconnectTimer = setTimeout(() => connectLogsWs(false), 3000);
+            }
         };
     }
 
+    function reconnectLogsWs() {
+        logBuffer = [];
+        connectLogsWs(true);
+    }
+
+    function toggleAutoScroll() {
+        logAutoScroll = !logAutoScroll;
+        const btn = document.getElementById('btnAutoScroll');
+        btn.classList.toggle('active', logAutoScroll);
+    }
+
     function renderLogs() {
-        const q = (document.getElementById('logFilter').value || '').toLowerCase();
+        const q = (document.getElementById('logFilter')?.value || '').toLowerCase();
+        const lvl = (document.getElementById('logLevelFilter')?.value || 'all').toLowerCase();
         const term = document.getElementById('logTerminal');
-        const filtered = q ? logBuffer.filter(l => l.toLowerCase().includes(q)) : logBuffer;
+        const filtered = logBuffer.filter(l => {
+            const low = l.toLowerCase();
+            if (lvl !== 'all' && !low.includes(lvl)) return false;
+            if (q && !low.includes(q)) return false;
+            return true;
+        });
+        const cntEl = document.getElementById('logLineCount');
+        if (cntEl) cntEl.textContent = `${filtered.length} baris`;
         term.innerHTML = filtered.map(line => {
             const low = line.toLowerCase();
-            const cls = low.includes('error') ? 'log-err' : (low.includes('warn') ? 'log-warn' : 'log-info');
+            const cls = low.includes('[system]') ? 'log-sys'
+                : (low.includes(' error') || low.includes('[error]') ? 'log-err'
+                : (low.includes(' warn') || low.includes('[warn]') ? 'log-warn'
+                : (low.includes(' debug') || low.includes('[debug]') ? 'log-dbg' : 'log-info')));
             return `<div class="log-line ${cls}">${escapeHtml(line)}</div>`;
-        }).join('') || '<div class="text-muted">Menunggu log masuk...</div>';
-        term.scrollTop = term.scrollHeight;
+        }).join('') || '<div class="text-muted">Belum ada log yang cocok dengan filter...</div>';
+        if (logAutoScroll) term.scrollTop = term.scrollHeight;
     }
 
     function togglePauseLog() {

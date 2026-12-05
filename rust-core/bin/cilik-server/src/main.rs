@@ -7,15 +7,90 @@ use cilik_db::{AppDatabase, InstanceLock};
 use cilik_plugins::ClientManager;
 use cilik_vc_client::VcSidecarClient;
 use cilik_web::WebState;
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::io::{self, Write};
+use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
+use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::EnvFilter;
+
+const LOG_HISTORY_CAPACITY: usize = 400;
+
+#[derive(Clone)]
+struct TeeLogMakeWriter {
+    tx: broadcast::Sender<String>,
+    history: Arc<Mutex<VecDeque<String>>>,
+}
+
+struct TeeLogWriter {
+    tx: broadcast::Sender<String>,
+    history: Arc<Mutex<VecDeque<String>>>,
+    buf: Vec<u8>,
+}
+
+impl<'a> MakeWriter<'a> for TeeLogMakeWriter {
+    type Writer = TeeLogWriter;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        TeeLogWriter {
+            tx: self.tx.clone(),
+            history: Arc::clone(&self.history),
+            buf: Vec::with_capacity(256),
+        }
+    }
+}
+
+impl Write for TeeLogWriter {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let _ = io::stdout().write_all(data);
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        io::stdout().flush()
+    }
+}
+
+impl Drop for TeeLogWriter {
+    fn drop(&mut self) {
+        if self.buf.is_empty() {
+            return;
+        }
+        let text = String::from_utf8_lossy(&self.buf);
+        for raw_line in text.lines() {
+            let line = raw_line.trim_end();
+            if line.is_empty() {
+                continue;
+            }
+            let owned = line.to_string();
+            if let Ok(mut guard) = self.history.lock() {
+                if guard.len() >= LOG_HISTORY_CAPACITY {
+                    guard.pop_front();
+                }
+                guard.push_back(owned.clone());
+            }
+            let _ = self.tx.send(owned);
+        }
+    }
+}
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let (log_tx, _) = broadcast::channel::<String>(512);
+    let log_history: Arc<Mutex<VecDeque<String>>> =
+        Arc::new(Mutex::new(VecDeque::with_capacity(LOG_HISTORY_CAPACITY)));
+
+    let tee_writer = TeeLogMakeWriter {
+        tx: log_tx.clone(),
+        history: Arc::clone(&log_history),
+    };
+
     tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(tee_writer)
         .with_env_filter(
             EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| EnvFilter::new("info,cilik_server=debug")),
@@ -37,7 +112,6 @@ async fn main() -> Result<()> {
     let instance_lock = InstanceLock::acquire(db.clone(), config.instance_lock_ttl_secs).await?;
 
     // 4. Wire core services
-    let (log_tx, _) = broadcast::channel::<String>(512);
     let copy_engine = CopyEngine::new(
         config.copy_max_concurrent,
         config.copy_max_file_mb,
@@ -92,6 +166,7 @@ async fn main() -> Result<()> {
         bot: bot_manager,
         vc_client,
         log_tx,
+        log_history,
     };
     let web_shutdown = shutdown.clone();
     let web_handle = tokio::spawn(async move {

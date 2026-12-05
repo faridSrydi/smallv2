@@ -649,6 +649,9 @@ pub async fn api_sales_adjustment_action(
         {
             Ok(done_adj) => {
                 st.bot
+                    .update_origin_adjustment_message(&done_adj, true)
+                    .await;
+                st.bot
                     .notify_seller_adjustment_result(&done_adj, true)
                     .await;
                 Ok(Json(json!({
@@ -666,6 +669,9 @@ pub async fn api_sales_adjustment_action(
             .await
         {
             Ok(rej_adj) => {
+                st.bot
+                    .update_origin_adjustment_message(&rej_adj, false)
+                    .await;
                 st.bot
                     .notify_seller_adjustment_result(&rej_adj, false)
                     .await;
