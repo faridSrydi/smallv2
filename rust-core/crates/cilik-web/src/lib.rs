@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod sales_api;
 pub mod tunnel;
 
 use crate::auth::{
@@ -46,9 +47,27 @@ pub fn build_router(state: WebState) -> Router {
         .route("/login", get(login_page))
         .route("/", get(dashboard_page))
         .route("/webapp", get(webapp_page))
+        .route("/seller-webapp", get(sales_api::seller_webapp_page))
+        // Seller-only Mini App API (HMAC-SHA256 verified, strictly scoped to own seller_id)
+        .route("/api/seller-webapp/me", post(sales_api::api_seller_webapp_me))
+        .route("/api/seller-webapp/settle", post(sales_api::api_seller_webapp_settle))
         // Admin Auth
         .route("/api/auth/login", post(api_login))
         .route("/api/auth/logout", post(api_logout))
+        // Admin Seller & Sales Tracking API (JWT protected)
+        .route("/api/sales/overview", get(sales_api::api_sales_overview))
+        .route("/api/sales/sellers", get(sales_api::api_sales_sellers))
+        .route("/api/sales/sellers/{seller_id}", get(sales_api::api_sales_seller_detail))
+        .route("/api/sales/sellers/status", post(sales_api::api_sales_seller_status))
+        .route("/api/sales/sellers/pay", post(sales_api::api_sales_seller_pay))
+        .route("/api/sales/settlements", get(sales_api::api_sales_settlements))
+        .route("/api/sales/settlements/action", post(sales_api::api_sales_settlement_action))
+        .route("/api/sales/activities", get(sales_api::api_sales_activities))
+        .route("/api/sales/transactions", get(sales_api::api_sales_transactions))
+        .route("/api/sales/transactions/status", post(sales_api::api_sales_transaction_status))
+        .route("/api/sales/monthly", get(sales_api::api_sales_monthly))
+        .route("/api/sales/prices", get(sales_api::api_sales_get_prices).post(sales_api::api_sales_set_prices))
+        .route("/api/sales/export", get(sales_api::api_sales_export))
         // Admin System & Clients
         .route("/api/system/stats", get(api_system_stats))
         .route("/api/clients", get(api_get_clients))

@@ -1,6 +1,7 @@
 pub mod lock;
 pub mod models;
 pub mod plugins_db;
+pub mod sales_db;
 
 use anyhow::{Context, Result};
 use bson::{doc, DateTime as BsonDateTime, Document};
@@ -17,6 +18,7 @@ use tracing::{info, warn};
 pub use lock::InstanceLock;
 pub use models::*;
 pub use plugins_db::{AfkState, NoteEntry};
+pub use sales_db::*;
 
 /// Shared database handle mapping cleanly onto the 6 existing MongoDB logical databases
 /// (`client`, `expired`, `utils`, `bot`, `ubot`, `topcmdbot`) plus optional Redis cache.

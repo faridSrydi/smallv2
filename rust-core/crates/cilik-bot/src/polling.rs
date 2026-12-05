@@ -208,6 +208,10 @@ impl BotManager {
                         self.show_notes_manager(user_id, 0, None, chat_id).await;
                         return;
                     }
+                    if *param == "mysales" {
+                        self.send_mysales_summary(chat_id, user_id, first_name, true).await;
+                        return;
+                    }
                     if *param == "imgtopdf" {
                         self.pdf_collectors
                             .insert(user_id, (Vec::new(), 0, Instant::now()));
@@ -259,6 +263,11 @@ impl BotManager {
 
                 let (html, markup) = self.build_start_menu(user_id, first_name).await;
                 let _ = self.send_html_with_markup(chat_id, &html, Some(markup)).await;
+            }
+
+            "mysales" => {
+                self.send_mysales_summary(chat_id, user_id, first_name, chat_type == "private")
+                    .await;
             }
 
             "owner" => {
@@ -363,34 +372,123 @@ impl BotManager {
                     return;
                 }
                 let incoming_msg_id = msg.get("message_id").and_then(|v| v.as_i64());
-                // Support: `/small <@username|user_id> <1-12>` (or replying to a user with `/small <1-12>`)
-                let (target_res, months_arg) = if parts.len() == 2 && msg.pointer("/reply_to_message/from/id").is_some() {
-                    (self.resolve_target_user(msg, None).await, parts.get(1).copied())
-                } else if parts.len() >= 3 {
-                    (self.resolve_target_user(msg, Some(parts[1])).await, parts.get(2).copied())
+                let seller_uname = msg
+                    .pointer("/from/username")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let seller_last = msg
+                    .pointer("/from/last_name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let seller_full_name = if seller_last.is_empty() {
+                    first_name.to_string()
                 } else {
-                    let _ = self
-                        .send_html_reply_with_markup(
-                            chat_id,
-                            incoming_msg_id,
-                            &format!(
-                                "Usage: <code>/{cmd} &lt;@username|user_id&gt; &lt;1-12 bulan&gt;</code>"
-                            ),
-                            None,
-                        )
-                        .await;
-                    return;
+                    format!("{first_name} {seller_last}")
                 };
+
+                // 1. Auto-register (or update name/username) seller on every `/small` or `/smallpro`
+                let seller_opt = self
+                    .db
+                    .upsert_seller(user_id, seller_uname, &seller_full_name)
+                    .await
+                    .ok();
+
+                // Support: `/small <@username|user_id> <1-12>` (or replying to a user with `/small <1-12>`)
+                let (target_res, months_arg, raw_target_arg) =
+                    if parts.len() == 2 && msg.pointer("/reply_to_message/from/id").is_some() {
+                        (
+                            self.resolve_target_user(msg, None).await,
+                            parts.get(1).copied(),
+                            msg.pointer("/reply_to_message/from/username")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or(""),
+                        )
+                    } else if parts.len() >= 3 {
+                        (
+                            self.resolve_target_user(msg, Some(parts[1])).await,
+                            parts.get(2).copied(),
+                            parts[1],
+                        )
+                    } else {
+                        if let Some(ref s) = seller_opt {
+                            let _ = self
+                                .db
+                                .record_seller_activity(
+                                    s,
+                                    &cmd,
+                                    0,
+                                    "",
+                                    "",
+                                    &cmd,
+                                    0,
+                                    "Failed",
+                                    "Format argumen kurang",
+                                )
+                                .await;
+                        }
+                        let _ = self
+                            .send_html_reply_with_markup(
+                                chat_id,
+                                incoming_msg_id,
+                                &format!(
+                                    "Usage: <code>/{cmd} &lt;@username|user_id&gt; &lt;1-12 bulan&gt;</code>"
+                                ),
+                                None,
+                            )
+                            .await;
+                        return;
+                    };
                 let (target_uid, target_label) = match target_res {
                     Ok(v) => v,
                     Err(err_html) => {
+                        if let Some(ref s) = seller_opt {
+                            let _ = self
+                                .db
+                                .record_seller_activity(
+                                    s,
+                                    &cmd,
+                                    0,
+                                    raw_target_arg,
+                                    "",
+                                    &cmd,
+                                    0,
+                                    "Failed",
+                                    "Target user tidak valid / tidak ditemukan",
+                                )
+                                .await;
+                        }
                         let _ = self
                             .send_html_reply_with_markup(chat_id, incoming_msg_id, &format!("❌ {err_html}"), None)
                             .await;
                         return;
                     }
                 };
+                let target_uname = if raw_target_arg.starts_with('@') {
+                    raw_target_arg.trim_start_matches('@')
+                } else {
+                    msg.pointer("/reply_to_message/from/username")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                };
+                let target_name_str = target_label.as_deref().unwrap_or("");
+
                 let Some(months) = months_arg.and_then(|s| s.parse::<i64>().ok()) else {
+                    if let Some(ref s) = seller_opt {
+                        let _ = self
+                            .db
+                            .record_seller_activity(
+                                s,
+                                &cmd,
+                                target_uid,
+                                target_uname,
+                                target_name_str,
+                                &cmd,
+                                0,
+                                "Failed",
+                                "Durasi bukan angka valid",
+                            )
+                            .await;
+                    }
                     let _ = self
                         .send_html_reply_with_markup(
                             chat_id,
@@ -407,6 +505,39 @@ impl BotManager {
                     .await
                 {
                     Ok(reply) => {
+                        if let Some(ref s) = seller_opt {
+                            let _ = self
+                                .db
+                                .record_seller_activity(
+                                    s,
+                                    &cmd,
+                                    target_uid,
+                                    target_uname,
+                                    target_name_str,
+                                    &cmd,
+                                    months,
+                                    "Success",
+                                    "",
+                                )
+                                .await;
+                            let source_key = format!(
+                                "{chat_id}:{}",
+                                incoming_msg_id.unwrap_or_else(|| Utc::now().timestamp_millis())
+                            );
+                            let _ = self
+                                .db
+                                .record_seller_transaction(
+                                    &source_key,
+                                    s,
+                                    &cmd,
+                                    target_uid,
+                                    target_uname,
+                                    target_name_str,
+                                    &cmd,
+                                    months,
+                                )
+                                .await;
+                        }
                         let user_line = target_label
                             .as_deref()
                             .map(|n| format!("\nUser: <b>{}</b>", escape_html(n)))
@@ -433,6 +564,22 @@ impl BotManager {
                         }
                     }
                     Err(e) => {
+                        if let Some(ref s) = seller_opt {
+                            let _ = self
+                                .db
+                                .record_seller_activity(
+                                    s,
+                                    &cmd,
+                                    target_uid,
+                                    target_uname,
+                                    target_name_str,
+                                    &cmd,
+                                    months,
+                                    "Failed",
+                                    &e.to_string(),
+                                )
+                                .await;
+                        }
                         let _ = self
                             .send_html_reply_with_markup(chat_id, incoming_msg_id, &format!("❌ {e}"), None)
                             .await;
@@ -1103,6 +1250,122 @@ impl BotManager {
             let is_private = chat_id > 0;
             let (html, markup) = self.build_owner_panel(is_private).await;
             self.edit_target_html(&target, &html, Some(markup)).await;
+            return;
+        }
+
+        // 4e. Rolling Cut-Off Settlement: Seller clicks `💳 Sudah Setor`
+        if let Some(uid_str) = data.strip_prefix("seller_settle_req:") {
+            let expected_uid = uid_str.trim().parse::<i64>().unwrap_or(0);
+            if expected_uid != 0 && actor_id != expected_uid {
+                self.answer_callback(
+                    cb_id,
+                    "⛔ Tombol ini hanya untuk pemilik akun seller tersebut.",
+                    true,
+                )
+                .await;
+                return;
+            }
+            let Some(seller) = self
+                .db
+                .get_seller_by_telegram_id(actor_id)
+                .await
+                .ok()
+                .flatten()
+            else {
+                self.answer_callback(cb_id, "❌ Akun seller tidak ditemukan.", true)
+                    .await;
+                return;
+            };
+            match self.db.create_settlement_request(&seller.seller_id).await {
+                Ok(stl) => {
+                    self.answer_callback(
+                        cb_id,
+                        &format!(
+                            "✅ Pengajuan {} dikirim ke Owner untuk konfirmasi!",
+                            stl.settlement_id
+                        ),
+                        true,
+                    )
+                    .await;
+                    self.notify_owner_settlement_request(&stl).await;
+                    let (html, markup) = self
+                        .build_mysales_payload(actor_id, actor_name, chat_id > 0)
+                        .await;
+                    self.edit_target_html(&target, &html, markup).await;
+                }
+                Err(e) => {
+                    self.answer_callback(cb_id, &format!("⚠️ {e}"), true).await;
+                }
+            }
+            return;
+        }
+
+        // 4f. Rolling Cut-Off Settlement: Owner approves/rejects from Telegram PM
+        if let Some(stl_id) = data
+            .strip_prefix("stl_approve ")
+            .or_else(|| data.strip_prefix("stl_reject "))
+        {
+            if actor_id != self.config.owner_id {
+                self.answer_callback(cb_id, "⛔ Khusus Owner.", true).await;
+                return;
+            }
+            let approve = data.starts_with("stl_approve ");
+            let stl_id = stl_id.trim();
+            let res = if approve {
+                self.db.approve_settlement(stl_id).await
+            } else {
+                self.db.reject_settlement(stl_id).await
+            };
+            match res {
+                Ok(stl) => {
+                    let period = cilik_db::format_period_range(&stl.period_start, &stl.period_end);
+                    if approve {
+                        self.answer_callback(cb_id, "✅ Setoran dikonfirmasi LUNAS!", false)
+                            .await;
+                        let done_html = format!(
+                            "✅ <b>SETORAN DIKONFIRMASI LUNAS</b>\n\n\
+                             • <b>ID Setoran:</b> <code>{}</code>\n\
+                             • <b>Seller:</b> <b>{}</b> (<code>{}</code>)\n\
+                             • <b>Periode:</b> <code>{}</code>\n\
+                             • <b>Transaksi:</b> <code>{} trx</code>\n\
+                             • <b>Total:</b> <b><code>{}</code></b>\n\
+                             • <b>Dikonfirmasi:</b> <code>{}</code>",
+                            escape_html(&stl.settlement_id),
+                            escape_html(&stl.seller_name),
+                            escape_html(&stl.seller_id),
+                            escape_html(&period),
+                            stl.tx_count,
+                            cilik_db::format_idr(stl.amount),
+                            escape_html(&stl.confirmed_at),
+                        );
+                        self.edit_target_html(&target, &done_html, None).await;
+                        self.notify_seller_settlement_result(&stl, true).await;
+                    } else {
+                        self.answer_callback(cb_id, "❌ Pengajuan setoran ditolak.", false)
+                            .await;
+                        let rej_html = format!(
+                            "❌ <b>PENGAJUAN SETORAN DITOLAK</b>\n\n\
+                             • <b>ID Setoran:</b> <code>{}</code>\n\
+                             • <b>Seller:</b> <b>{}</b> (<code>{}</code>)\n\
+                             • <b>Periode:</b> <code>{}</code>\n\
+                             • <b>Total:</b> <code>{}</code>\n\
+                             • <b>Waktu:</b> <code>{}</code>\n\n\
+                             <i>Tagihan transaksi dikembalikan ke status belum disetor.</i>",
+                            escape_html(&stl.settlement_id),
+                            escape_html(&stl.seller_name),
+                            escape_html(&stl.seller_id),
+                            escape_html(&period),
+                            cilik_db::format_idr(stl.amount),
+                            escape_html(&stl.confirmed_at),
+                        );
+                        self.edit_target_html(&target, &rej_html, None).await;
+                        self.notify_seller_settlement_result(&stl, false).await;
+                    }
+                }
+                Err(e) => {
+                    self.answer_callback(cb_id, &format!("⚠️ {e}"), true).await;
+                }
+            }
             return;
         }
 
@@ -1783,6 +2046,257 @@ impl BotManager {
             )
         };
         (html, json!({ "inline_keyboard": rows }))
+    }
+
+    async fn build_mysales_payload(
+        &self,
+        user_id: i64,
+        first_name: &str,
+        is_private: bool,
+    ) -> (String, Option<Value>) {
+        let seller_opt = self.db.get_seller_by_telegram_id(user_id).await.ok().flatten();
+        let Some(seller) = seller_opt else {
+            let html = format!(
+                "📊 <b>Penjualan Saya</b>\n\n\
+                 Halo <b>{}</b>, Anda belum terdaftar sebagai seller.\n\
+                 Akun seller akan otomatis terdaftar saat pertama kali menjalankan perintah <code>/small</code> atau <code>/smallpro</code> di grup seller.",
+                escape_html(first_name)
+            );
+            return (html, None);
+        };
+
+        let detail = self
+            .db
+            .get_seller_detail(&seller.seller_id, None, None)
+            .await
+            .ok()
+            .flatten();
+
+        let (
+            small_sold,
+            smallpro_sold,
+            today_rev,
+            month_rev,
+            month_tx,
+            failed_cnt,
+            unpaid_start,
+            unpaid_end,
+            unpaid_tx_count,
+            unpaid_amount,
+            pending_stl,
+            settlements,
+        ) = match detail {
+            Some(d) => (
+                d.small_sold,
+                d.smallpro_sold,
+                d.today_revenue,
+                d.month_revenue,
+                d.month_transactions,
+                d.failed_count,
+                d.unpaid_period_start,
+                d.unpaid_period_end,
+                d.unpaid_tx_count,
+                d.unpaid_amount,
+                d.pending_settlement,
+                d.settlements,
+            ),
+            None => (0, 0, 0, 0, 0, 0, None, None, 0, 0, None, Vec::new()),
+        };
+
+        let period_line = if unpaid_tx_count > 0 {
+            let rng = cilik_db::format_period_range(
+                unpaid_start.as_deref().unwrap_or(""),
+                unpaid_end.as_deref().unwrap_or(""),
+            );
+            format!(
+                "• <b>Periode Belum Disetor:</b> <code>{}</code> (<code>{} trx</code>)\n",
+                escape_html(&rng),
+                unpaid_tx_count
+            )
+        } else if pending_stl.is_some() {
+            "• <b>Periode Belum Disetor:</b> <code>Rp0 (sedang menunggu konfirmasi)</code>\n"
+                .to_string()
+        } else {
+            "• <b>Periode Belum Disetor:</b> <code>Semua lunas ✅</code>\n".to_string()
+        };
+
+        let pending_block = if let Some(ref p) = pending_stl {
+            let prng = cilik_db::format_period_range(&p.period_start, &p.period_end);
+            format!(
+                "\n⏳ <b>Menunggu Konfirmasi Owner</b>\n\
+                 • <b>ID:</b> <code>{}</code> | <b>Periode:</b> <code>{}</code>\n\
+                 • <b>Jumlah:</b> <code>{} trx</code> • <b><code>{}</code></b>\n",
+                escape_html(&p.settlement_id),
+                escape_html(&prng),
+                p.tx_count,
+                cilik_db::format_idr(p.amount),
+            )
+        } else {
+            String::new()
+        };
+
+        let recent_paid: Vec<String> = settlements
+            .iter()
+            .filter(|s| s.status == "Approved")
+            .take(3)
+            .map(|s| {
+                let rng = cilik_db::format_period_range(&s.period_start, &s.period_end);
+                format!(
+                    "• ✅ <code>{}</code> | <code>{}</code> (<code>{} trx</code> • <code>{}</code>)",
+                    escape_html(&s.settlement_id),
+                    escape_html(&rng),
+                    s.tx_count,
+                    cilik_db::format_idr(s.amount),
+                )
+            })
+            .collect();
+        let history_block = if recent_paid.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\n🧾 <b>Riwayat Setoran Lunas Terakhir</b>\n{}",
+                recent_paid.join("\n")
+            )
+        };
+
+        let html = format!(
+            "📊 <b>Ringkasan Penjualan Seller</b>\n\n\
+             • <b>Seller ID:</b> <code>{}</code>\n\
+             • <b>Nama:</b> <b>{}</b>\n\
+             • <b>Status:</b> <code>{}</code>\n\n\
+             <b>📈 Statistik Transaksi</b>\n\
+             • <b>Transaksi Berhasil:</b> <code>{}</code> (Gagal: <code>{failed_cnt}</code>)\n\
+             • <b>Small Terjual:</b> <code>{small_sold}</code> | <b>Small Pro:</b> <code>{smallpro_sold}</code>\n\
+             • <b>Transaksi Bulan Ini:</b> <code>{month_tx}</code>\n\n\
+             <b>💰 Omzet &amp; Tagihan</b>\n\
+             • <b>Omzet Hari Ini:</b> <code>{}</code>\n\
+             • <b>Omzet Bulan Ini:</b> <code>{}</code>\n\
+             • <b>Total Omzet Keseluruhan:</b> <code>{}</code>\n\
+             • <b>Sudah Disetor (Lunas):</b> <code>{}</code>\n\
+             • <b>Total yang Harus Dibayar:</b> <b><code>{}</code></b>\n\
+             {period_line}{pending_block}{history_block}",
+            escape_html(&seller.seller_id),
+            escape_html(&seller.name),
+            escape_html(&seller.status),
+            seller.total_transactions,
+            cilik_db::format_idr(today_rev),
+            cilik_db::format_idr(month_rev),
+            cilik_db::format_idr(seller.total_revenue),
+            cilik_db::format_idr(seller.paid_amount),
+            cilik_db::format_idr(unpaid_amount),
+        );
+
+        let base_url = self.active_webapp_url().await;
+        let seller_app_url = format!("{base_url}/seller-webapp");
+        let bot_uname = self.config.username_bot.trim().trim_start_matches('@');
+
+        let detail_btn = if is_private && seller_app_url.starts_with("https://") {
+            json!({"text": "📊 Detail Penjualan (Web App)", "web_app": {"url": seller_app_url}})
+        } else if !is_private && !bot_uname.is_empty() {
+            json!({"text": "📊 Buka Detail Penjualan di Bot", "url": format!("https://t.me/{bot_uname}?start=mysales")})
+        } else {
+            json!({"text": "📊 Detail Penjualan", "url": seller_app_url})
+        };
+
+        let mut rows: Vec<Vec<Value>> = Vec::new();
+        if unpaid_amount > 0 && pending_stl.is_none() {
+            rows.push(vec![json!({
+                "text": format!("💳 Sudah Setor ({})", cilik_db::format_idr(unpaid_amount)),
+                "callback_data": format!("seller_settle_req:{user_id}")
+            })]);
+        }
+        rows.push(vec![detail_btn]);
+
+        (html, Some(json!({ "inline_keyboard": rows })))
+    }
+
+    async fn send_mysales_summary(
+        &self,
+        chat_id: i64,
+        user_id: i64,
+        first_name: &str,
+        is_private: bool,
+    ) {
+        let (html, markup) = self
+            .build_mysales_payload(user_id, first_name, is_private)
+            .await;
+        let _ = self.send_html_with_markup(chat_id, &html, markup).await;
+    }
+
+    /// Notify Owner via Telegram PM with inline Approve / Reject buttons whenever a seller requests settlement.
+    pub async fn notify_owner_settlement_request(&self, stl: &cilik_db::SellerSettlement) {
+        if self.config.owner_id == 0 {
+            return;
+        }
+        let period = cilik_db::format_period_range(&stl.period_start, &stl.period_end);
+        let html = format!(
+            "💳 <b>Pengajuan Setoran Seller</b>\n\n\
+             • <b>ID Setoran:</b> <code>{}</code>\n\
+             • <b>Seller:</b> <b>{}</b> (<code>{}</code>)\n\
+             • <b>Telegram ID:</b> <code>{}</code>\n\
+             • <b>Periode Penjualan:</b> <code>{}</code>\n\
+             • <b>Jumlah Transaksi:</b> <code>{} trx</code>\n\
+             • <b>Total Setoran:</b> <b><code>{}</code></b>\n\
+             • <b>Waktu Ajuan:</b> <code>{}</code>\n\n\
+             Silakan cek mutasi masuk lalu klik tombol konfirmasi di bawah:",
+            escape_html(&stl.settlement_id),
+            escape_html(&stl.seller_name),
+            escape_html(&stl.seller_id),
+            stl.seller_telegram_id,
+            escape_html(&period),
+            stl.tx_count,
+            cilik_db::format_idr(stl.amount),
+            escape_html(&stl.requested_at),
+        );
+        let markup = json!({
+            "inline_keyboard": [[
+                { "text": "✅ Konfirmasi Lunas", "callback_data": format!("stl_approve {}", stl.settlement_id) },
+                { "text": "❌ Tolak", "callback_data": format!("stl_reject {}", stl.settlement_id) }
+            ]]
+        });
+        let _ = self
+            .send_html_with_markup(self.config.owner_id, &html, Some(markup))
+            .await;
+    }
+
+    /// Notify Seller via Telegram PM when Owner approves or rejects their settlement.
+    pub async fn notify_seller_settlement_result(
+        &self,
+        stl: &cilik_db::SellerSettlement,
+        approved: bool,
+    ) {
+        if stl.seller_telegram_id == 0 {
+            return;
+        }
+        let period = cilik_db::format_period_range(&stl.period_start, &stl.period_end);
+        let html = if approved {
+            format!(
+                "✅ <b>Setoran Dikonfirmasi LUNAS!</b>\n\n\
+                 • <b>ID Setoran:</b> <code>{}</code>\n\
+                 • <b>Periode:</b> <code>{}</code>\n\
+                 • <b>Jumlah Transaksi:</b> <code>{} trx</code>\n\
+                 • <b>Total Disetor:</b> <b><code>{}</code></b>\n\
+                 • <b>Dikonfirmasi:</b> <code>{}</code>\n\n\
+                 Tagihan untuk periode tersebut sudah <b>LUNAS</b>. Terima kasih!",
+                escape_html(&stl.settlement_id),
+                escape_html(&period),
+                stl.tx_count,
+                cilik_db::format_idr(stl.amount),
+                escape_html(&stl.confirmed_at),
+            )
+        } else {
+            format!(
+                "❌ <b>Pengajuan Setoran Ditolak</b>\n\n\
+                 • <b>ID Setoran:</b> <code>{}</code>\n\
+                 • <b>Periode:</b> <code>{}</code>\n\
+                 • <b>Total:</b> <code>{}</code>\n\n\
+                 Tagihan dikembalikan ke status belum disetor. Silakan hubungi Owner jika ada kendala.",
+                escape_html(&stl.settlement_id),
+                escape_html(&period),
+                cilik_db::format_idr(stl.amount),
+            )
+        };
+        let _ = self.send_html(stl.seller_telegram_id, &html).await;
     }
 
     async fn build_owner_panel(&self, is_private: bool) -> (String, Value) {

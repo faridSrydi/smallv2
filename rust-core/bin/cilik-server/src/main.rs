@@ -66,6 +66,11 @@ async fn main() -> Result<()> {
 
     let shutdown = CancellationToken::new();
 
+    // Ensure MongoDB indexes & default plan prices for Seller & Sales Tracking
+    if let Err(e) = db.ensure_sales_indexes().await {
+        tracing::warn!("Could not initialize sales indexes: {e}");
+    }
+
     // 5. Start Bot control-plane background loops + Bot API long-polling
     bot_manager.spawn_background_loops(shutdown.clone());
     bot_manager.spawn_polling_loop(shutdown.clone());
