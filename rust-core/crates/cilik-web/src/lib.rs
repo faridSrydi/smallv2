@@ -26,6 +26,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 const WEBAPP_HTML: &str = include_str!("../templates/webapp_v2.html");
+const LOGIN_HTML: &str = include_str!("../../../../templates/login.html");
+const DASHBOARD_HTML: &str = include_str!("../../../../templates/dashboard.html");
 
 #[derive(Clone)]
 pub struct WebState {
@@ -99,27 +101,14 @@ async fn login_page(State(st): State<WebState>, headers: HeaderMap) -> Response 
     if is_admin_request(&headers, &st.config.web_username, &st.config.jwt_secret_key) {
         return Redirect::to("/").into_response();
     }
-    for path in ["templates/login.html", "../cilik/web/templates/login.html"] {
-        if let Ok(html) = std::fs::read_to_string(path) {
-            return Html(html).into_response();
-        }
-    }
-    Html("<h1>Cilik v2 Admin Login</h1><p>Use POST /api/auth/login</p>".to_string()).into_response()
+    Html(LOGIN_HTML).into_response()
 }
 
 async fn dashboard_page(State(st): State<WebState>, headers: HeaderMap) -> Response {
     if !is_admin_request(&headers, &st.config.web_username, &st.config.jwt_secret_key) {
         return Redirect::to("/login").into_response();
     }
-    for path in [
-        "templates/dashboard.html",
-        "../cilik/web/templates/dashboard.html",
-    ] {
-        if let Ok(html) = std::fs::read_to_string(path) {
-            return Html(html).into_response();
-        }
-    }
-    Html("<h1>Cilik v2 Rust Dashboard</h1>".to_string()).into_response()
+    Html(DASHBOARD_HTML).into_response()
 }
 
 async fn webapp_page() -> Html<&'static str> {
