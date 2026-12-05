@@ -500,88 +500,104 @@ impl BotManager {
                     return;
                 };
 
+                if !(1..=12).contains(&months) {
+                    if let Some(ref s) = seller_opt {
+                        let _ = self
+                            .db
+                            .record_seller_activity(
+                                s,
+                                &cmd,
+                                target_uid,
+                                target_uname,
+                                target_name_str,
+                                &cmd,
+                                months,
+                                "Failed",
+                                "Durasi di luar batas 1-12 bulan",
+                            )
+                            .await;
+                    }
+                    let _ = self
+                        .send_html_reply_with_markup(
+                            chat_id,
+                            incoming_msg_id,
+                            "❌ Durasi paket harus antara 1 hingga 12 bulan.",
+                            None,
+                        )
+                        .await;
+                    return;
+                }
+
+                // Typo guard for large durations (>= 4 months): quick 1-click confirmation before charging!
+                if months >= 4 {
+                    let prices = self.db.get_plan_prices().await.ok();
+                    let unit_p = prices
+                        .map(|p| {
+                            if cmd == "smallpro" {
+                                p.smallpro
+                            } else {
+                                p.small
+                            }
+                        })
+                        .unwrap_or(0);
+                    let est_total = cilik_db::calculate_sale_amount(unit_p, months);
+                    let p_code = if cmd == "smallpro" { "p" } else { "s" };
+                    let target_disp = if !target_uname.is_empty() {
+                        format!("@{} (<code>{target_uid}</code>)", escape_html(target_uname))
+                    } else if !target_name_str.is_empty() {
+                        format!("<b>{}</b> (<code>{target_uid}</code>)", escape_html(target_name_str))
+                    } else {
+                        format!("<code>{target_uid}</code>")
+                    };
+                    let confirm_html = format!(
+                        "⚠️ <b>Konfirmasi Durasi Besar</b>\n\n\
+                         Yakin ingin mengaktifkan paket berikut?\n\
+                         • <b>Plan:</b> <b>{}</b>\n\
+                         • <b>Target:</b> {target_disp}\n\
+                         • <b>Durasi:</b> <b><code>{months} bulan</code></b>\n\
+                         • <b>Estimasi Tagihan:</b> <b><code>{}</code></b>",
+                        cmd.to_uppercase(),
+                        cilik_db::format_idr(est_total),
+                    );
+                    let markup = json!({
+                        "inline_keyboard": [[
+                            { "text": "✅ Ya, Proses", "callback_data": format!("confirm_grant:{user_id}:{p_code}:{target_uid}:{months}") },
+                            { "text": "❌ Batal", "callback_data": format!("cancel_grant:{user_id}") }
+                        ]]
+                    });
+                    let _ = self
+                        .send_html_reply_with_markup(chat_id, incoming_msg_id, &confirm_html, Some(markup))
+                        .await;
+                    return;
+                }
+
+                let source_key = format!(
+                    "{chat_id}:{}",
+                    incoming_msg_id.unwrap_or_else(|| Utc::now().timestamp_millis())
+                );
                 match self
-                    .handle_seller_activate(chat_id, user_id, target_uid, &cmd, months)
+                    .execute_and_record_seller_grant(
+                        chat_id,
+                        user_id,
+                        first_name,
+                        seller_opt.as_ref(),
+                        &cmd,
+                        target_uid,
+                        target_uname,
+                        target_name_str,
+                        months,
+                        &source_key,
+                    )
                     .await
                 {
-                    Ok(reply) => {
-                        if let Some(ref s) = seller_opt {
-                            let _ = self
-                                .db
-                                .record_seller_activity(
-                                    s,
-                                    &cmd,
-                                    target_uid,
-                                    target_uname,
-                                    target_name_str,
-                                    &cmd,
-                                    months,
-                                    "Success",
-                                    "",
-                                )
-                                .await;
-                            let source_key = format!(
-                                "{chat_id}:{}",
-                                incoming_msg_id.unwrap_or_else(|| Utc::now().timestamp_millis())
-                            );
-                            let _ = self
-                                .db
-                                .record_seller_transaction(
-                                    &source_key,
-                                    s,
-                                    &cmd,
-                                    target_uid,
-                                    target_uname,
-                                    target_name_str,
-                                    &cmd,
-                                    months,
-                                )
-                                .await;
-                        }
-                        let user_line = target_label
-                            .as_deref()
-                            .map(|n| format!("\nUser: <b>{}</b>", escape_html(n)))
-                            .unwrap_or_default();
-                        let bot_uname = self.config.username_bot.trim().trim_start_matches('@');
-                        let bot_tag = if bot_uname.is_empty() { "smallubot" } else { bot_uname };
-                        let full_reply = format!("{reply}{user_line}\n\nBuat di @{bot_tag}");
-                        let markup = json!({
-                            "inline_keyboard": [[{
-                                "text": "👤 User",
-                                "url": format!("tg://openmessage?user_id={target_uid}")
-                            }]]
-                        });
+                    Ok((full_reply, markup)) => {
                         let _ = self
                             .send_html_reply_with_markup(chat_id, incoming_msg_id, &full_reply, Some(markup))
                             .await;
-                        if self.config.logs_database_ubot != 0 {
-                            let safe_seller = escape_html(first_name);
-                            let log_msg = format!(
-                                "<b>{}</b>\nSeller: <code>{user_id}</code> ({safe_seller})\nTarget: <code>{target_uid}</code>{user_line}\nDurasi: <code>{months} bulan</code>",
-                                cmd.to_uppercase()
-                            );
-                            let _ = self.send_html(self.config.logs_database_ubot, &log_msg).await;
-                        }
                     }
-                    Err(e) => {
-                        if let Some(ref s) = seller_opt {
-                            let _ = self
-                                .db
-                                .record_seller_activity(
-                                    s,
-                                    &cmd,
-                                    target_uid,
-                                    target_uname,
-                                    target_name_str,
-                                    &cmd,
-                                    months,
-                                    "Failed",
-                                    &e.to_string(),
-                                )
-                                .await;
-                        }
+                    Err(err_html) => {
                         let _ = self
-                            .send_html_reply_with_markup(chat_id, incoming_msg_id, &format!("❌ {e}"), None)
+                            .send_html_reply_with_markup(chat_id, incoming_msg_id, &err_html, None)
                             .await;
                     }
                 }
@@ -1364,6 +1380,489 @@ impl BotManager {
                 }
                 Err(e) => {
                     self.answer_callback(cb_id, &format!("⚠️ {e}"), true).await;
+                }
+            }
+            return;
+        }
+
+        // 4g. Large-duration Typo Guard Confirm / Cancel (`confirm_grant:...` / `cancel_grant:...`)
+        if let Some(uid_str) = data.strip_prefix("cancel_grant:") {
+            let expected_uid = uid_str.trim().parse::<i64>().unwrap_or(0);
+            if expected_uid != 0 && actor_id != expected_uid && actor_id != self.config.owner_id {
+                self.answer_callback(cb_id, "⛔ Hanya seller yang membuat perintah ini.", true)
+                    .await;
+                return;
+            }
+            self.answer_callback(cb_id, "❌ Aktivasi dibatalkan.", false)
+                .await;
+            self.edit_target_html(&target, "❌ <b>Aktivasi dibatalkan oleh seller.</b>", None)
+                .await;
+            return;
+        }
+        if let Some(rest) = data.strip_prefix("confirm_grant:") {
+            let segs: Vec<&str> = rest.split(':').collect();
+            if segs.len() == 4 {
+                let expected_uid = segs[0].parse::<i64>().unwrap_or(0);
+                let plan_cmd = if segs[1] == "p" { "smallpro" } else { "small" };
+                let target_uid = segs[2].parse::<i64>().unwrap_or(0);
+                let months = segs[3].parse::<i64>().unwrap_or(1);
+                if expected_uid != 0 && actor_id != expected_uid {
+                    self.answer_callback(cb_id, "⛔ Hanya seller yang membuat perintah ini.", true)
+                        .await;
+                    return;
+                }
+                self.answer_callback(cb_id, "⏳ Memproses aktivasi...", false)
+                    .await;
+                let seller_opt = self
+                    .db
+                    .upsert_seller(actor_id, actor_uname, actor_name)
+                    .await
+                    .ok();
+                let source_key = format!("{chat_id}:cg:{msg_id}");
+                match self
+                    .execute_and_record_seller_grant(
+                        chat_id,
+                        actor_id,
+                        actor_name,
+                        seller_opt.as_ref(),
+                        plan_cmd,
+                        target_uid,
+                        "",
+                        "",
+                        months,
+                        &source_key,
+                    )
+                    .await
+                {
+                    Ok((full_reply, markup)) => {
+                        self.edit_target_html(&target, &full_reply, Some(markup))
+                            .await;
+                    }
+                    Err(err_html) => {
+                        self.edit_target_html(&target, &err_html, None).await;
+                    }
+                }
+                return;
+            }
+        }
+
+        // 4h. Transaction Cancel / Duration Correction Menu (`tx_menu:` / `tx_back:` / `tx_cancel:` / `tx_months:` / `tx_setm:`)
+        if let Some(tx_id) = data.strip_prefix("tx_menu:") {
+            let Some(tx) = self.db.get_transaction_by_id(tx_id.trim()).await.ok().flatten() else {
+                self.answer_callback(cb_id, "❌ Transaksi tidak ditemukan.", true)
+                    .await;
+                return;
+            };
+            if actor_id != tx.seller_telegram_id && actor_id != self.config.owner_id {
+                self.answer_callback(cb_id, "⛔ Hanya seller pemilik transaksi atau Owner.", true)
+                    .await;
+                return;
+            }
+            if tx.status != "Success" {
+                self.answer_callback(
+                    cb_id,
+                    &format!("ℹ️ Transaksi ini sudah berstatus {}.", tx.status),
+                    true,
+                )
+                .await;
+                return;
+            }
+            let buyer_has_ubot = self.db.get_ubot(tx.target_user_id).await.ok().flatten().is_some();
+            let can_auto = cilik_db::is_auto_undo_eligible(&tx, Utc::now().timestamp(), buyer_has_ubot);
+            let cancel_label = if can_auto {
+                "↩️ Batalkan Langsung (Auto-Undo)"
+            } else {
+                "↩️ Ajukan Pembatalan ke Owner"
+            };
+            let menu_html = format!(
+                "✏️ <b>Koreksi / Batal Transaksi</b>\n\n\
+                 • <b>ID:</b> <code>{}</code>\n\
+                 • <b>Target:</b> <code>{}</code>{}\n\
+                 • <b>Plan:</b> <b>{}</b> | <code>{} bulan</code> (<code>{}</code>)\n\
+                 • <b>Status Buyer:</b> <code>{}</code>\n\n\
+                 Pilih tindakan di bawah:",
+                escape_html(&tx.transaction_id),
+                tx.target_user_id,
+                if tx.target_username.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (@{})", escape_html(&tx.target_username))
+                },
+                escape_html(&tx.plan.to_uppercase()),
+                tx.months,
+                cilik_db::format_idr(tx.price),
+                if buyer_has_ubot {
+                    "Sudah Login Userbot"
+                } else {
+                    "Belum Login Userbot"
+                },
+            );
+            let markup = json!({
+                "inline_keyboard": [
+                    [{ "text": cancel_label, "callback_data": format!("tx_cancel:{}", tx.transaction_id) }],
+                    [{ "text": "🔢 Ubah Durasi Bulan", "callback_data": format!("tx_months:{}", tx.transaction_id) }],
+                    [{ "text": "🔙 Kembali", "callback_data": format!("tx_back:{}", tx.transaction_id) }]
+                ]
+            });
+            self.answer_callback(cb_id, "", false).await;
+            self.edit_target_html(&target, &menu_html, Some(markup)).await;
+            return;
+        }
+
+        if let Some(tx_id) = data.strip_prefix("tx_back:") {
+            let Some(tx) = self.db.get_transaction_by_id(tx_id.trim()).await.ok().flatten() else {
+                self.answer_callback(cb_id, "❌ Transaksi tidak ditemukan.", true)
+                    .await;
+                return;
+            };
+            if actor_id != tx.seller_telegram_id && actor_id != self.config.owner_id {
+                self.answer_callback(cb_id, "⛔ Akses ditolak.", true).await;
+                return;
+            }
+            self.answer_callback(cb_id, "", false).await;
+            let (html, markup) = self.build_transaction_receipt_view(&tx).await;
+            self.edit_target_html(&target, &html, Some(markup)).await;
+            return;
+        }
+
+        if let Some(tx_id) = data.strip_prefix("tx_cancel:") {
+            let Some(tx) = self.db.get_transaction_by_id(tx_id.trim()).await.ok().flatten() else {
+                self.answer_callback(cb_id, "❌ Transaksi tidak ditemukan.", true)
+                    .await;
+                return;
+            };
+            if actor_id != tx.seller_telegram_id && actor_id != self.config.owner_id {
+                self.answer_callback(cb_id, "⛔ Hanya seller pemilik transaksi atau Owner.", true)
+                    .await;
+                return;
+            }
+            if tx.status != "Success" {
+                self.answer_callback(
+                    cb_id,
+                    &format!("ℹ️ Transaksi sudah berstatus {}.", tx.status),
+                    true,
+                )
+                .await;
+                return;
+            }
+            let buyer_has_ubot = self.db.get_ubot(tx.target_user_id).await.ok().flatten().is_some();
+            let can_auto = cilik_db::is_auto_undo_eligible(&tx, Utc::now().timestamp(), buyer_has_ubot);
+
+            if can_auto || actor_id == self.config.owner_id {
+                match self
+                    .execute_cancel_transaction_and_rollback(&tx.transaction_id)
+                    .await
+                {
+                    Ok(cancelled) => {
+                        let _ = self
+                            .db
+                            .record_auto_undo_adjustment(
+                                &cancelled,
+                                if actor_id == self.config.owner_id {
+                                    "Dibatalkan langsung oleh Owner"
+                                } else {
+                                    "Auto-Undo Seller (≤10 menit & buyer belum login)"
+                                },
+                            )
+                            .await;
+                        self.answer_callback(
+                            cb_id,
+                            "✅ Transaksi dibatalkan & akses user dicabut!",
+                            true,
+                        )
+                        .await;
+                        let cancelled_html = format!(
+                            "↩️ <b>TRANSAKSI DIBATALKAN (AUTO-UNDO)</b>\n\n\
+                             • <b>ID:</b> <code>{}</code>\n\
+                             • <b>Target:</b> <code>{}</code>\n\
+                             • <b>Plan:</b> <b>{}</b> | <code>{} bulan</code> (<code>{}</code>)\n\
+                             • <b>Status:</b> <code>Cancelled (Tagihan Rp0)</code>\n\n\
+                             <i>Akses userbot &amp; masa aktif user tujuan telah dicabut kembali.</i>",
+                            escape_html(&cancelled.transaction_id),
+                            cancelled.target_user_id,
+                            escape_html(&cancelled.plan.to_uppercase()),
+                            cancelled.months,
+                            cilik_db::format_idr(cancelled.price),
+                        );
+                        self.edit_target_html(&target, &cancelled_html, None).await;
+                        // Transparency log to Owner PM (when done by non-owner seller)
+                        if self.config.owner_id != 0 && actor_id != self.config.owner_id {
+                            let log_html = format!(
+                                "↩️ <b>Info Auto-Undo Seller</b>\n\n\
+                                 • <b>Seller:</b> <b>{}</b> (<code>{}</code>)\n\
+                                 • <b>ID Transaksi:</b> <code>{}</code>\n\
+                                 • <b>Target:</b> <code>{}</code> (belum login)\n\
+                                 • <b>Nominal Dibatalkan:</b> <code>{}</code>\n\
+                                 <i>Akses &amp; masa aktif otomatis dicabut.</i>",
+                                escape_html(&cancelled.seller_name),
+                                escape_html(&cancelled.seller_id),
+                                escape_html(&cancelled.transaction_id),
+                                cancelled.target_user_id,
+                                cilik_db::format_idr(cancelled.price),
+                            );
+                            let _ = self.send_html(self.config.owner_id, &log_html).await;
+                        }
+                    }
+                    Err(e) => {
+                        self.answer_callback(cb_id, &format!("⚠️ {e}"), true).await;
+                    }
+                }
+            } else {
+                match self
+                    .db
+                    .create_adjustment_request(
+                        &tx.transaction_id,
+                        "cancel",
+                        0,
+                        "Salah User / Buyer Gajadi",
+                    )
+                    .await
+                {
+                    Ok(adj) => {
+                        self.answer_callback(
+                            cb_id,
+                            &format!("⏳ Pengajuan {} dikirim ke Owner!", adj.adjustment_id),
+                            true,
+                        )
+                        .await;
+                        self.notify_owner_adjustment_request(&adj, buyer_has_ubot)
+                            .await;
+                        let wait_html = format!(
+                            "⏳ <b>Menunggu Persetujuan Pembatalan dari Owner</b>\n\n\
+                             • <b>ID Pengajuan:</b> <code>{}</code>\n\
+                             • <b>Transaksi:</b> <code>{}</code> (<code>{}</code>)\n\
+                             • <b>Target:</b> <code>{}</code>\n\n\
+                             <i>Notifikasi telah dikirim ke Owner. Anda akan mendapat info begitu dikonfirmasi.</i>",
+                            escape_html(&adj.adjustment_id),
+                            escape_html(&adj.transaction_id),
+                            cilik_db::format_idr(adj.old_price),
+                            adj.target_user_id,
+                        );
+                        self.edit_target_html(&target, &wait_html, None).await;
+                    }
+                    Err(e) => {
+                        self.answer_callback(cb_id, &format!("⚠️ {e}"), true).await;
+                    }
+                }
+            }
+            return;
+        }
+
+        if let Some(tx_id) = data.strip_prefix("tx_months:") {
+            let Some(tx) = self.db.get_transaction_by_id(tx_id.trim()).await.ok().flatten() else {
+                self.answer_callback(cb_id, "❌ Transaksi tidak ditemukan.", true)
+                    .await;
+                return;
+            };
+            if actor_id != tx.seller_telegram_id && actor_id != self.config.owner_id {
+                self.answer_callback(cb_id, "⛔ Hanya seller pemilik transaksi atau Owner.", true)
+                    .await;
+                return;
+            }
+            let choices = [1_i64, 2, 3, 6, 12];
+            let mut row1 = Vec::new();
+            let mut row2 = Vec::new();
+            for m in choices {
+                if m == tx.months {
+                    continue;
+                }
+                let btn = json!({
+                    "text": format!("{m} Bln ({})", cilik_db::format_idr(cilik_db::calculate_sale_amount(tx.unit_price, m))),
+                    "callback_data": format!("tx_setm:{}:{m}", tx.transaction_id)
+                });
+                if row1.len() < 2 {
+                    row1.push(btn);
+                } else {
+                    row2.push(btn);
+                }
+            }
+            let mut rows = Vec::new();
+            if !row1.is_empty() {
+                rows.push(row1);
+            }
+            if !row2.is_empty() {
+                rows.push(row2);
+            }
+            rows.push(vec![json!({
+                "text": "🔙 Kembali",
+                "callback_data": format!("tx_menu:{}", tx.transaction_id)
+            })]);
+            let html = format!(
+                "🔢 <b>Pilih Durasi yang Benar</b>\n\n\
+                 • <b>Transaksi:</b> <code>{}</code>\n\
+                 • <b>Durasi Saat Ini:</b> <code>{} bulan</code> (<code>{}</code>)\n\n\
+                 Pilih durasi baru (userbot buyer tidak perlu login ulang):",
+                escape_html(&tx.transaction_id),
+                tx.months,
+                cilik_db::format_idr(tx.price),
+            );
+            self.answer_callback(cb_id, "", false).await;
+            self.edit_target_html(&target, &html, Some(json!({ "inline_keyboard": rows })))
+                .await;
+            return;
+        }
+
+        if let Some(rest) = data.strip_prefix("tx_setm:") {
+            let segs: Vec<&str> = rest.split(':').collect();
+            if segs.len() == 2 {
+                let tx_id = segs[0].trim();
+                let new_m = segs[1].trim().parse::<i64>().unwrap_or(0);
+                let Some(tx) = self.db.get_transaction_by_id(tx_id).await.ok().flatten() else {
+                    self.answer_callback(cb_id, "❌ Transaksi tidak ditemukan.", true)
+                        .await;
+                    return;
+                };
+                if actor_id != tx.seller_telegram_id && actor_id != self.config.owner_id {
+                    self.answer_callback(cb_id, "⛔ Hanya seller pemilik transaksi atau Owner.", true)
+                        .await;
+                    return;
+                }
+                let buyer_has_ubot = self.db.get_ubot(tx.target_user_id).await.ok().flatten().is_some();
+                match self
+                    .db
+                    .create_adjustment_request(
+                        &tx.transaction_id,
+                        "change_months",
+                        new_m,
+                        &format!("Koreksi durasi {} -> {} bulan", tx.months, new_m),
+                    )
+                    .await
+                {
+                    Ok(adj) => {
+                        self.answer_callback(
+                            cb_id,
+                            &format!("⏳ Pengajuan {} dikirim ke Owner!", adj.adjustment_id),
+                            true,
+                        )
+                        .await;
+                        self.notify_owner_adjustment_request(&adj, buyer_has_ubot)
+                            .await;
+                        let wait_html = format!(
+                            "⏳ <b>Menunggu Persetujuan Koreksi Durasi dari Owner</b>\n\n\
+                             • <b>ID Pengajuan:</b> <code>{}</code>\n\
+                             • <b>Transaksi:</b> <code>{}</code>\n\
+                             • <b>Perubahan:</b> <code>{} bln ({})</code> → <b><code>{} bln ({})</code></b>\n\n\
+                             <i>Userbot buyer tetap aktif normal. Menunggu 1-klik konfirmasi Owner.</i>",
+                            escape_html(&adj.adjustment_id),
+                            escape_html(&adj.transaction_id),
+                            adj.old_months,
+                            cilik_db::format_idr(adj.old_price),
+                            adj.new_months,
+                            cilik_db::format_idr(adj.new_price),
+                        );
+                        self.edit_target_html(&target, &wait_html, None).await;
+                    }
+                    Err(e) => {
+                        self.answer_callback(cb_id, &format!("⚠️ {e}"), true).await;
+                    }
+                }
+                return;
+            }
+        }
+
+        // 4i. Owner Approves / Rejects Cancel or Duration Correction from PM (`adj_approve ` / `adj_reject `)
+        if let Some(adj_id) = data
+            .strip_prefix("adj_approve ")
+            .or_else(|| data.strip_prefix("adj_reject "))
+        {
+            if actor_id != self.config.owner_id {
+                self.answer_callback(cb_id, "⛔ Khusus Owner.", true).await;
+                return;
+            }
+            let approve = data.starts_with("adj_approve ");
+            let adj_id = adj_id.trim();
+            let Some(adj_cur) = self.db.get_adjustment_by_id(adj_id).await.ok().flatten() else {
+                self.answer_callback(cb_id, "❌ Data pengajuan tidak ditemukan.", true)
+                    .await;
+                return;
+            };
+            if adj_cur.status != "Pending" {
+                self.answer_callback(
+                    cb_id,
+                    &format!("ℹ️ Pengajuan {} sudah berstatus {}.", adj_cur.adjustment_id, adj_cur.status),
+                    true,
+                )
+                .await;
+                return;
+            }
+
+            if approve {
+                let apply_res = if adj_cur.kind == "change_months" {
+                    self.execute_change_transaction_months(&adj_cur.transaction_id, adj_cur.new_months)
+                        .await
+                        .map(|_| ())
+                } else {
+                    self.execute_cancel_transaction_and_rollback(&adj_cur.transaction_id)
+                        .await
+                        .map(|_| ())
+                };
+                match apply_res {
+                    Ok(()) => {
+                        if let Ok(done_adj) = self.db.resolve_adjustment_status(adj_id, "Approved").await {
+                            self.answer_callback(cb_id, "✅ Koreksi disetujui & diterapkan!", false)
+                                .await;
+                            let detail_line = if done_adj.kind == "change_months" {
+                                format!(
+                                    "<code>{} bln ({})</code> → <b><code>{} bln ({})</code></b>",
+                                    done_adj.old_months,
+                                    cilik_db::format_idr(done_adj.old_price),
+                                    done_adj.new_months,
+                                    cilik_db::format_idr(done_adj.new_price),
+                                )
+                            } else {
+                                format!(
+                                    "<b>Dibatalkan &amp; Akses Dicabut</b> (<code>{}</code> → <code>Rp0</code>)",
+                                    cilik_db::format_idr(done_adj.old_price)
+                                )
+                            };
+                            let done_html = format!(
+                                "✅ <b>KOREKSI DISETUJUI</b>\n\n\
+                                 • <b>ID Pengajuan:</b> <code>{}</code>\n\
+                                 • <b>Transaksi:</b> <code>{}</code>\n\
+                                 • <b>Seller:</b> <b>{}</b> (<code>{}</code>)\n\
+                                 • <b>Target:</b> <code>{}</code>\n\
+                                 • <b>Hasil:</b> {detail_line}\n\
+                                 • <b>Waktu:</b> <code>{}</code>",
+                                escape_html(&done_adj.adjustment_id),
+                                escape_html(&done_adj.transaction_id),
+                                escape_html(&done_adj.seller_name),
+                                escape_html(&done_adj.seller_id),
+                                done_adj.target_user_id,
+                                escape_html(&done_adj.resolved_at),
+                            );
+                            self.edit_target_html(&target, &done_html, None).await;
+                            self.notify_seller_adjustment_result(&done_adj, true).await;
+                        }
+                    }
+                    Err(e) => {
+                        self.answer_callback(cb_id, &format!("⚠️ Gagal: {e}"), true)
+                            .await;
+                    }
+                }
+            } else {
+                match self.db.resolve_adjustment_status(adj_id, "Rejected").await {
+                    Ok(rej_adj) => {
+                        self.answer_callback(cb_id, "❌ Pengajuan koreksi ditolak.", false)
+                            .await;
+                        let rej_html = format!(
+                            "❌ <b>KOREKSI DITOLAK</b>\n\n\
+                             • <b>ID Pengajuan:</b> <code>{}</code>\n\
+                             • <b>Transaksi:</b> <code>{}</code>\n\
+                             • <b>Seller:</b> <b>{}</b> (<code>{}</code>)\n\
+                             • <b>Waktu:</b> <code>{}</code>\n\n\
+                             <i>Transaksi &amp; masa aktif buyer tetap tidak berubah.</i>",
+                            escape_html(&rej_adj.adjustment_id),
+                            escape_html(&rej_adj.transaction_id),
+                            escape_html(&rej_adj.seller_name),
+                            escape_html(&rej_adj.seller_id),
+                            escape_html(&rej_adj.resolved_at),
+                        );
+                        self.edit_target_html(&target, &rej_html, None).await;
+                        self.notify_seller_adjustment_result(&rej_adj, false).await;
+                    }
+                    Err(e) => {
+                        self.answer_callback(cb_id, &format!("⚠️ {e}"), true).await;
+                    }
                 }
             }
             return;
@@ -2297,6 +2796,280 @@ impl BotManager {
             )
         };
         let _ = self.send_html(stl.seller_telegram_id, &html).await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_and_record_seller_grant(
+        &self,
+        chat_id: i64,
+        user_id: i64,
+        first_name: &str,
+        seller_opt: Option<&cilik_db::SellerRecord>,
+        cmd: &str,
+        target_uid: i64,
+        target_uname: &str,
+        target_name_str: &str,
+        months: i64,
+        source_key: &str,
+    ) -> Result<(String, Value), String> {
+        // Capture pre-activation snapshot for clean rollback if cancelled later
+        let prev_date_end_ts = self
+            .db
+            .get_date_end(target_uid)
+            .await
+            .ok()
+            .flatten()
+            .map(|dt| dt.timestamp());
+        let had_prem_before = self
+            .db
+            .get_prem()
+            .await
+            .map(|v| v.contains(&target_uid))
+            .unwrap_or(false);
+
+        match self
+            .handle_seller_activate(chat_id, user_id, target_uid, cmd, months)
+            .await
+        {
+            Ok(reply) => {
+                let mut created_tx_id: Option<String> = None;
+                if let Some(s) = seller_opt {
+                    let _ = self
+                        .db
+                        .record_seller_activity(
+                            s,
+                            cmd,
+                            target_uid,
+                            target_uname,
+                            target_name_str,
+                            cmd,
+                            months,
+                            "Success",
+                            "",
+                        )
+                        .await;
+                    if let Ok(Some(tx)) = self
+                        .db
+                        .record_seller_transaction(
+                            source_key,
+                            s,
+                            cmd,
+                            target_uid,
+                            target_uname,
+                            target_name_str,
+                            cmd,
+                            months,
+                            prev_date_end_ts,
+                            had_prem_before,
+                        )
+                        .await
+                    {
+                        created_tx_id = Some(tx.transaction_id);
+                    }
+                }
+                let user_line = if !target_name_str.is_empty() {
+                    format!("\nUser: <b>{}</b>", escape_html(target_name_str))
+                } else {
+                    String::new()
+                };
+                let bot_uname = self.config.username_bot.trim().trim_start_matches('@');
+                let bot_tag = if bot_uname.is_empty() {
+                    "smallubot"
+                } else {
+                    bot_uname
+                };
+                let tx_line = created_tx_id
+                    .as_deref()
+                    .map(|id| format!("\nID Transaksi: <code>{}</code>", escape_html(id)))
+                    .unwrap_or_default();
+                let full_reply = format!("{reply}{user_line}{tx_line}\n\nBuat di @{bot_tag}");
+                let mut row = vec![json!({
+                    "text": "👤 User",
+                    "url": format!("tg://openmessage?user_id={target_uid}")
+                })];
+                if let Some(ref tid) = created_tx_id {
+                    row.push(json!({
+                        "text": "✏️ Koreksi / Batal",
+                        "callback_data": format!("tx_menu:{tid}")
+                    }));
+                }
+                let markup = json!({ "inline_keyboard": [row] });
+                if self.config.logs_database_ubot != 0 {
+                    let safe_seller = escape_html(first_name);
+                    let log_msg = format!(
+                        "<b>{}</b>\nSeller: <code>{user_id}</code> ({safe_seller})\nTarget: <code>{target_uid}</code>{user_line}\nDurasi: <code>{months} bulan</code>{tx_line}",
+                        cmd.to_uppercase()
+                    );
+                    let _ = self.send_html(self.config.logs_database_ubot, &log_msg).await;
+                }
+                Ok((full_reply, markup))
+            }
+            Err(e) => {
+                if let Some(s) = seller_opt {
+                    let _ = self
+                        .db
+                        .record_seller_activity(
+                            s,
+                            cmd,
+                            target_uid,
+                            target_uname,
+                            target_name_str,
+                            cmd,
+                            months,
+                            "Failed",
+                            &e.to_string(),
+                        )
+                        .await;
+                }
+                Err(format!("❌ {e}"))
+            }
+        }
+    }
+
+    async fn build_transaction_receipt_view(
+        &self,
+        tx: &cilik_db::SellerTransaction,
+    ) -> (String, Value) {
+        let exp_str = self
+            .db
+            .get_date_end(tx.target_user_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|d| d.with_timezone(&Jakarta).format("%d-%B-%Y").to_string())
+            .unwrap_or_else(|| "-".to_string());
+        let bot_uname = self.config.username_bot.trim().trim_start_matches('@');
+        let bot_tag = if bot_uname.is_empty() {
+            "smallubot"
+        } else {
+            bot_uname
+        };
+        let html = format!(
+            "✅ Done!\n\n\
+             User ID: <code>{}</code>\n\
+             Plan: <b>{}</b> | <code>{} bulan</code>\n\
+             Expired: <code>{exp_str}</code>\n\
+             ID Transaksi: <code>{}</code>\n\n\
+             Buat di @{bot_tag}",
+            tx.target_user_id,
+            escape_html(&tx.plan),
+            tx.months,
+            escape_html(&tx.transaction_id),
+        );
+        let markup = json!({
+            "inline_keyboard": [[
+                { "text": "👤 User", "url": format!("tg://openmessage?user_id={}", tx.target_user_id) },
+                { "text": "✏️ Koreksi / Batal", "callback_data": format!("tx_menu:{}", tx.transaction_id) }
+            ]]
+        });
+        (html, markup)
+    }
+
+    /// Notify Owner via Telegram PM when a seller requests transaction cancellation or duration change.
+    pub async fn notify_owner_adjustment_request(
+        &self,
+        adj: &cilik_db::SellerAdjustment,
+        buyer_logged_in: bool,
+    ) {
+        if self.config.owner_id == 0 {
+            return;
+        }
+        let target_disp = if !adj.target_username.is_empty() {
+            format!("@{} (<code>{}</code>)", escape_html(&adj.target_username), adj.target_user_id)
+        } else {
+            format!("<code>{}</code>", adj.target_user_id)
+        };
+        let (title, change_line, approve_btn) = if adj.kind == "change_months" {
+            (
+                "✏️ <b>Pengajuan Koreksi Durasi</b>",
+                format!(
+                    "<code>{} bulan ({})</code> → <b><code>{} bulan ({})</code></b>",
+                    adj.old_months,
+                    cilik_db::format_idr(adj.old_price),
+                    adj.new_months,
+                    cilik_db::format_idr(adj.new_price),
+                ),
+                format!("✅ Ubah ke {} Bln", adj.new_months),
+            )
+        } else {
+            (
+                "↩️ <b>Pengajuan Pembatalan Transaksi</b>",
+                format!(
+                    "<b>Batalkan &amp; Cabut Akses</b> (<code>{} bln • {}</code> → <code>Rp0</code>)",
+                    adj.old_months,
+                    cilik_db::format_idr(adj.old_price),
+                ),
+                "✅ Setujui Batal & Cabut".to_string(),
+            )
+        };
+        let html = format!(
+            "{title}\n\n\
+             • <b>ID Pengajuan:</b> <code>{}</code>\n\
+             • <b>Transaksi:</b> <code>{}</code>\n\
+             • <b>Seller:</b> <b>{}</b> (<code>{}</code>)\n\
+             • <b>Buyer:</b> {target_disp} ({})\n\
+             • <b>Plan:</b> <b>{}</b>\n\
+             • <b>Perubahan:</b> {change_line}\n\
+             • <b>Alasan:</b> <code>{}</code>\n\
+             • <b>Waktu:</b> <code>{}</code>",
+            escape_html(&adj.adjustment_id),
+            escape_html(&adj.transaction_id),
+            escape_html(&adj.seller_name),
+            escape_html(&adj.seller_id),
+            if buyer_logged_in { "Sudah Login ✅" } else { "Belum Login" },
+            escape_html(&adj.plan.to_uppercase()),
+            escape_html(&adj.reason),
+            escape_html(&adj.requested_at),
+        );
+        let markup = json!({
+            "inline_keyboard": [[
+                { "text": approve_btn, "callback_data": format!("adj_approve {}", adj.adjustment_id) },
+                { "text": "❌ Tolak", "callback_data": format!("adj_reject {}", adj.adjustment_id) }
+            ]]
+        });
+        let _ = self
+            .send_html_with_markup(self.config.owner_id, &html, Some(markup))
+            .await;
+    }
+
+    /// Notify Seller via Telegram PM when Owner approves or rejects their cancel/duration correction.
+    pub async fn notify_seller_adjustment_result(
+        &self,
+        adj: &cilik_db::SellerAdjustment,
+        approved: bool,
+    ) {
+        if adj.seller_telegram_id == 0 {
+            return;
+        }
+        let html = if approved {
+            let change = if adj.kind == "change_months" {
+                format!(
+                    "Durasi diubah ke <b>{} bulan</b> (<code>{}</code>). Masa aktif buyer otomatis disesuaikan tanpa login ulang.",
+                    adj.new_months,
+                    cilik_db::format_idr(adj.new_price)
+                )
+            } else {
+                "Transaksi dibatalkan (<b>Rp0</b>) dan akses user tujuan telah dicabut kembali.".to_string()
+            };
+            format!(
+                "✅ <b>Koreksi Transaksi Disetujui Owner!</b>\n\n\
+                 • <b>ID Pengajuan:</b> <code>{}</code>\n\
+                 • <b>Transaksi:</b> <code>{}</code>\n\
+                 • <b>Hasil:</b> {change}",
+                escape_html(&adj.adjustment_id),
+                escape_html(&adj.transaction_id),
+            )
+        } else {
+            format!(
+                "❌ <b>Pengajuan Koreksi Ditolak Owner</b>\n\n\
+                 • <b>ID Pengajuan:</b> <code>{}</code>\n\
+                 • <b>Transaksi:</b> <code>{}</code>\n\n\
+                 Transaksi dan masa aktif buyer tetap tidak berubah.",
+                escape_html(&adj.adjustment_id),
+                escape_html(&adj.transaction_id),
+            )
+        };
+        let _ = self.send_html(adj.seller_telegram_id, &html).await;
     }
 
     async fn build_owner_panel(&self, is_private: bool) -> (String, Value) {

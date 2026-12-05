@@ -500,6 +500,7 @@ pub async fn api_sales_transactions(
 pub struct TxStatusForm {
     pub transaction_id: String,
     pub status: String,
+    pub rollback: Option<String>,
 }
 
 pub async fn api_sales_transaction_status(
@@ -508,6 +509,27 @@ pub async fn api_sales_transaction_status(
     Form(form): Form<TxStatusForm>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     require_admin_sales(&st, &headers)?;
+    let want_rollback = form
+        .rollback
+        .as_deref()
+        .map(|s| s != "false" && s != "0")
+        .unwrap_or(true);
+    if form.status.eq_ignore_ascii_case("cancelled") && want_rollback {
+        return match st
+            .bot
+            .execute_cancel_transaction_and_rollback(&form.transaction_id)
+            .await
+        {
+            Ok(tx) => Ok(Json(json!({
+                "success": true,
+                "message": format!(
+                    "Transaksi {} dibatalkan, akses/masa aktif user {} di-rollback & tagihan disinkronkan.",
+                    tx.transaction_id, tx.target_user_id
+                )
+            }))),
+            Err(e) => Ok(Json(json!({ "success": false, "message": e.to_string() }))),
+        };
+    }
     match st
         .db
         .update_transaction_status(&form.transaction_id, &form.status)
@@ -519,6 +541,142 @@ pub async fn api_sales_transaction_status(
         }))),
         Ok(false) => Ok(Json(json!({ "success": false, "message": "Transaksi tidak ditemukan." }))),
         Err(e) => Ok(Json(json!({ "success": false, "message": e.to_string() }))),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct TxEditMonthsForm {
+    pub transaction_id: String,
+    pub months: i64,
+}
+
+pub async fn api_sales_transaction_edit_months(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Form(form): Form<TxEditMonthsForm>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_admin_sales(&st, &headers)?;
+    match st
+        .bot
+        .execute_change_transaction_months(&form.transaction_id, form.months)
+        .await
+    {
+        Ok((tx, _delta, new_exp)) => {
+            let exp_str = new_exp
+                .with_timezone(&Jakarta)
+                .format("%d-%m-%Y %H:%M WIB")
+                .to_string();
+            Ok(Json(json!({
+                "success": true,
+                "transaction": tx,
+                "message": format!(
+                    "Durasi {} diubah ke {} bulan ({}). Masa aktif user diperbarui ke {} tanpa login ulang.",
+                    tx.transaction_id,
+                    tx.months,
+                    cilik_db::format_idr(tx.price),
+                    exp_str
+                )
+            })))
+        }
+        Err(e) => Ok(Json(json!({ "success": false, "message": e.to_string() }))),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AdjustmentsQuery {
+    pub status: Option<String>,
+}
+
+pub async fn api_sales_adjustments(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<AdjustmentsQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_admin_sales(&st, &headers)?;
+    match st.db.list_adjustments(q.status.as_deref(), 100).await {
+        Ok(items) => Ok(Json(json!({ "success": true, "adjustments": items }))),
+        Err(e) => Ok(Json(json!({ "success": false, "message": e.to_string() }))),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AdjustmentActionForm {
+    pub adjustment_id: String,
+    pub action: String, // "approve" | "reject"
+}
+
+pub async fn api_sales_adjustment_action(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Form(form): Form<AdjustmentActionForm>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_admin_sales(&st, &headers)?;
+    let approve = form.action.eq_ignore_ascii_case("approve");
+    let Some(adj_cur) = st
+        .db
+        .get_adjustment_by_id(&form.adjustment_id)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return Ok(Json(json!({ "success": false, "message": "Data pengajuan tidak ditemukan." })));
+    };
+    if adj_cur.status != "Pending" {
+        return Ok(Json(json!({
+            "success": false,
+            "message": format!("Pengajuan {} sudah berstatus {}.", adj_cur.adjustment_id, adj_cur.status)
+        })));
+    }
+    if approve {
+        let apply_res = if adj_cur.kind == "change_months" {
+            st.bot
+                .execute_change_transaction_months(&adj_cur.transaction_id, adj_cur.new_months)
+                .await
+                .map(|_| ())
+        } else {
+            st.bot
+                .execute_cancel_transaction_and_rollback(&adj_cur.transaction_id)
+                .await
+                .map(|_| ())
+        };
+        if let Err(e) = apply_res {
+            return Ok(Json(json!({ "success": false, "message": e.to_string() })));
+        }
+        match st
+            .db
+            .resolve_adjustment_status(&form.adjustment_id, "Approved")
+            .await
+        {
+            Ok(done_adj) => {
+                st.bot
+                    .notify_seller_adjustment_result(&done_adj, true)
+                    .await;
+                Ok(Json(json!({
+                    "success": true,
+                    "adjustment": done_adj,
+                    "message": format!("Pengajuan {} disetujui & diterapkan!", done_adj.adjustment_id)
+                })))
+            }
+            Err(e) => Ok(Json(json!({ "success": false, "message": e.to_string() }))),
+        }
+    } else {
+        match st
+            .db
+            .resolve_adjustment_status(&form.adjustment_id, "Rejected")
+            .await
+        {
+            Ok(rej_adj) => {
+                st.bot
+                    .notify_seller_adjustment_result(&rej_adj, false)
+                    .await;
+                Ok(Json(json!({
+                    "success": true,
+                    "adjustment": rej_adj,
+                    "message": format!("Pengajuan {} ditolak.", rej_adj.adjustment_id)
+                })))
+            }
+            Err(e) => Ok(Json(json!({ "success": false, "message": e.to_string() }))),
+        }
     }
 }
 

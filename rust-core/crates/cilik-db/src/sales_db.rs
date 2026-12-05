@@ -69,6 +69,30 @@ pub struct SellerTransaction {
     pub status: String,            // "Success" | "Failed" | "Pending" | "Cancelled"
     pub settlement_id: String,     // "" if unpaid, else "STL-0001"
     pub settlement_status: String, // "Unpaid" | "Pending" | "Settled"
+    pub prev_date_end_ts: Option<i64>,
+    pub had_prem_before: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SellerAdjustment {
+    pub adjustment_id: String,  // "ADJ-0001"
+    pub transaction_id: String, // "TRX-YYYYMMDD-00001"
+    pub seller_id: String,
+    pub seller_name: String,
+    pub seller_telegram_id: i64,
+    pub target_user_id: i64,
+    pub target_username: String,
+    pub plan: String,
+    pub kind: String, // "cancel" | "change_months"
+    pub old_months: i64,
+    pub new_months: i64, // 0 if cancel
+    pub old_price: i64,
+    pub new_price: i64, // 0 if cancel
+    pub reason: String,
+    pub status: String, // "Pending" | "Approved" | "Rejected" | "AutoUndone"
+    pub requested_at: String,
+    pub resolved_at: String,
+    pub created_ts: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -291,6 +315,26 @@ pub fn format_period_range(start: &str, end: &str) -> String {
     format!("{} – {}", format_wib_date_short(s), format_wib_date_short(e))
 }
 
+/// Pure check for whether a transaction qualifies for instant Auto-Undo by the seller
+/// without Owner approval: within 10 minutes, Unpaid, new buyer (not renewal), and buyer has not created a userbot yet.
+pub fn is_auto_undo_eligible(
+    tx: &SellerTransaction,
+    now_ts: i64,
+    buyer_has_ubot: bool,
+) -> bool {
+    if tx.status != "Success" {
+        return false;
+    }
+    if !(tx.settlement_status.is_empty() || tx.settlement_status == "Unpaid") {
+        return false;
+    }
+    if tx.had_prem_before || buyer_has_ubot {
+        return false;
+    }
+    let age_secs = now_ts.saturating_sub(tx.created_ts);
+    (0..=600).contains(&age_secs)
+}
+
 fn growth_pct(current: i64, previous: i64) -> f64 {
     if previous <= 0 {
         if current > 0 {
@@ -371,6 +415,31 @@ fn doc_transaction(d: &Document) -> SellerTransaction {
         status: d.get_str("status").unwrap_or("Success").to_string(),
         settlement_id: d.get_str("settlement_id").unwrap_or("").to_string(),
         settlement_status: d.get_str("settlement_status").unwrap_or("Unpaid").to_string(),
+        prev_date_end_ts: d.get_i64("prev_date_end_ts").ok(),
+        had_prem_before: d.get_bool("had_prem_before").unwrap_or(false),
+    }
+}
+
+fn doc_adjustment(d: &Document) -> SellerAdjustment {
+    SellerAdjustment {
+        adjustment_id: d.get_str("adjustment_id").unwrap_or("").to_string(),
+        transaction_id: d.get_str("transaction_id").unwrap_or("").to_string(),
+        seller_id: d.get_str("seller_id").unwrap_or("").to_string(),
+        seller_name: d.get_str("seller_name").unwrap_or("").to_string(),
+        seller_telegram_id: doc_i64(d, "seller_telegram_id"),
+        target_user_id: doc_i64(d, "target_user_id"),
+        target_username: d.get_str("target_username").unwrap_or("").to_string(),
+        plan: d.get_str("plan").unwrap_or("small").to_string(),
+        kind: d.get_str("kind").unwrap_or("cancel").to_string(),
+        old_months: doc_i64(d, "old_months"),
+        new_months: doc_i64(d, "new_months"),
+        old_price: doc_i64(d, "old_price"),
+        new_price: doc_i64(d, "new_price"),
+        reason: d.get_str("reason").unwrap_or("").to_string(),
+        status: d.get_str("status").unwrap_or("Pending").to_string(),
+        requested_at: d.get_str("requested_at").unwrap_or("").to_string(),
+        resolved_at: d.get_str("resolved_at").unwrap_or("").to_string(),
+        created_ts: doc_i64(d, "created_ts"),
     }
 }
 
@@ -434,6 +503,9 @@ impl AppDatabase {
     }
     fn seller_settlements_coll(&self) -> Collection<Document> {
         self.db_bot().collection("seller_settlements")
+    }
+    fn seller_adjustments_coll(&self) -> Collection<Document> {
+        self.db_bot().collection("seller_adjustments")
     }
     fn sales_counters_coll(&self) -> Collection<Document> {
         self.db_bot().collection("sales_counters")
@@ -535,7 +607,7 @@ impl AppDatabase {
             .create_index(
                 IndexModel::builder()
                     .keys(doc! { "settlement_id": 1 })
-                    .options(unique_opts)
+                    .options(unique_opts.clone())
                     .build(),
             )
             .await;
@@ -549,6 +621,32 @@ impl AppDatabase {
             .await;
         let _ = self
             .seller_settlements_coll()
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! { "status": 1, "created_ts": -1 })
+                    .build(),
+            )
+            .await;
+
+        let _ = self
+            .seller_adjustments_coll()
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! { "adjustment_id": 1 })
+                    .options(unique_opts)
+                    .build(),
+            )
+            .await;
+        let _ = self
+            .seller_adjustments_coll()
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! { "transaction_id": 1, "status": 1 })
+                    .build(),
+            )
+            .await;
+        let _ = self
+            .seller_adjustments_coll()
             .create_index(
                 IndexModel::builder()
                     .keys(doc! { "status": 1, "created_ts": -1 })
@@ -865,6 +963,8 @@ impl AppDatabase {
         target_name: &str,
         plan: &str,
         months: i64,
+        prev_date_end_ts: Option<i64>,
+        had_prem_before: bool,
     ) -> Result<Option<SellerTransaction>> {
         // Deduplication check
         if self
@@ -927,33 +1027,41 @@ impl AppDatabase {
             status: "Success".to_string(),
             settlement_id: String::new(),
             settlement_status: "Unpaid".to_string(),
+            prev_date_end_ts,
+            had_prem_before,
         };
+
+        let mut ins_doc = doc! {
+            "transaction_id": &tx.transaction_id,
+            "source_key": &tx.source_key,
+            "seller_id": &tx.seller_id,
+            "seller_name": &tx.seller_name,
+            "seller_telegram_id": tx.seller_telegram_id,
+            "target_user_id": tx.target_user_id,
+            "target_username": &tx.target_username,
+            "target_name": &tx.target_name,
+            "plan": &tx.plan,
+            "command": &tx.command,
+            "months": tx.months,
+            "unit_price": tx.unit_price,
+            "price": tx.price,
+            "date_wib": &tx.date_wib,
+            "time_wib": &tx.time_wib,
+            "year": tx.year,
+            "month": tx.month as i32,
+            "created_ts": tx.created_ts,
+            "status": &tx.status,
+            "settlement_id": &tx.settlement_id,
+            "settlement_status": &tx.settlement_status,
+            "had_prem_before": tx.had_prem_before,
+        };
+        if let Some(prev_ts) = tx.prev_date_end_ts {
+            ins_doc.insert("prev_date_end_ts", prev_ts);
+        }
 
         let insert_res = self
             .seller_transactions_coll()
-            .insert_one(doc! {
-                "transaction_id": &tx.transaction_id,
-                "source_key": &tx.source_key,
-                "seller_id": &tx.seller_id,
-                "seller_name": &tx.seller_name,
-                "seller_telegram_id": tx.seller_telegram_id,
-                "target_user_id": tx.target_user_id,
-                "target_username": &tx.target_username,
-                "target_name": &tx.target_name,
-                "plan": &tx.plan,
-                "command": &tx.command,
-                "months": tx.months,
-                "unit_price": tx.unit_price,
-                "price": tx.price,
-                "date_wib": &tx.date_wib,
-                "time_wib": &tx.time_wib,
-                "year": tx.year,
-                "month": tx.month as i32,
-                "created_ts": tx.created_ts,
-                "status": &tx.status,
-                "settlement_id": &tx.settlement_id,
-                "settlement_status": &tx.settlement_status,
-            })
+            .insert_one(ins_doc)
             .await;
 
         if insert_res.is_err() {
@@ -1221,6 +1329,287 @@ impl AppDatabase {
         stl.status = "Rejected".to_string();
         stl.confirmed_at = confirmed_at;
         Ok(stl)
+    }
+
+    // ==================== CANCEL / DURATION ADJUSTMENTS ====================
+
+    pub async fn get_transaction_by_id(&self, transaction_id: &str) -> Result<Option<SellerTransaction>> {
+        let found = self
+            .seller_transactions_coll()
+            .find_one(doc! { "transaction_id": transaction_id })
+            .await?;
+        Ok(found.map(|d| doc_transaction(&d)))
+    }
+
+    /// Create a Pending cancel or duration-change request for Owner 1-click approval.
+    pub async fn create_adjustment_request(
+        &self,
+        transaction_id: &str,
+        kind: &str,
+        new_months: i64,
+        reason: &str,
+    ) -> Result<SellerAdjustment> {
+        let Some(tx) = self.get_transaction_by_id(transaction_id).await? else {
+            anyhow::bail!("Transaksi tidak ditemukan.");
+        };
+        if tx.status != "Success" {
+            anyhow::bail!("Transaksi {} sudah berstatus {}.", tx.transaction_id, tx.status);
+        }
+        if !(tx.settlement_status.is_empty() || tx.settlement_status == "Unpaid") {
+            anyhow::bail!(
+                "Transaksi {} sudah masuk setoran ({}) sehingga tidak bisa diajukan koreksi.",
+                tx.transaction_id,
+                tx.settlement_status
+            );
+        }
+        if self
+            .seller_adjustments_coll()
+            .find_one(doc! { "transaction_id": transaction_id, "status": "Pending" })
+            .await?
+            .is_some()
+        {
+            anyhow::bail!("Sudah ada pengajuan koreksi yang menunggu konfirmasi Owner untuk transaksi ini.");
+        }
+
+        let norm_kind = if kind.eq_ignore_ascii_case("change_months") {
+            "change_months"
+        } else {
+            "cancel"
+        };
+        let (final_months, final_price) = if norm_kind == "change_months" {
+            if !(1..=12).contains(&new_months) {
+                anyhow::bail!("Durasi bulan harus antara 1 sampai 12.");
+            }
+            if new_months == tx.months {
+                anyhow::bail!("Durasi baru sama dengan durasi saat ini ({new_months} bulan).");
+            }
+            (new_months, calculate_sale_amount(tx.unit_price, new_months))
+        } else {
+            (0, 0)
+        };
+
+        let seq = self.next_sequence("adjustment_id").await?;
+        let adjustment_id = format!("ADJ-{seq:04}");
+        let now_utc = Utc::now();
+        let now_wib = now_utc.with_timezone(&Jakarta);
+        let requested_at = now_wib.format("%Y-%m-%d %H:%M:%S WIB").to_string();
+
+        let adj = SellerAdjustment {
+            adjustment_id: adjustment_id.clone(),
+            transaction_id: tx.transaction_id,
+            seller_id: tx.seller_id,
+            seller_name: tx.seller_name,
+            seller_telegram_id: tx.seller_telegram_id,
+            target_user_id: tx.target_user_id,
+            target_username: tx.target_username,
+            plan: tx.plan,
+            kind: norm_kind.to_string(),
+            old_months: tx.months,
+            new_months: final_months,
+            old_price: tx.price,
+            new_price: final_price,
+            reason: reason.trim().to_string(),
+            status: "Pending".to_string(),
+            requested_at,
+            resolved_at: String::new(),
+            created_ts: now_utc.timestamp(),
+        };
+
+        self.seller_adjustments_coll()
+            .insert_one(doc! {
+                "adjustment_id": &adj.adjustment_id,
+                "transaction_id": &adj.transaction_id,
+                "seller_id": &adj.seller_id,
+                "seller_name": &adj.seller_name,
+                "seller_telegram_id": adj.seller_telegram_id,
+                "target_user_id": adj.target_user_id,
+                "target_username": &adj.target_username,
+                "plan": &adj.plan,
+                "kind": &adj.kind,
+                "old_months": adj.old_months,
+                "new_months": adj.new_months,
+                "old_price": adj.old_price,
+                "new_price": adj.new_price,
+                "reason": &adj.reason,
+                "status": &adj.status,
+                "requested_at": &adj.requested_at,
+                "resolved_at": &adj.resolved_at,
+                "created_ts": adj.created_ts,
+            })
+            .await?;
+
+        Ok(adj)
+    }
+
+    /// Audit log entry for instant Auto-Undo (within 10 mins, buyer not logged in).
+    pub async fn record_auto_undo_adjustment(
+        &self,
+        tx: &SellerTransaction,
+        reason: &str,
+    ) -> Result<SellerAdjustment> {
+        let seq = self.next_sequence("adjustment_id").await?;
+        let adjustment_id = format!("ADJ-{seq:04}");
+        let now_utc = Utc::now();
+        let now_str = now_utc
+            .with_timezone(&Jakarta)
+            .format("%Y-%m-%d %H:%M:%S WIB")
+            .to_string();
+
+        let adj = SellerAdjustment {
+            adjustment_id,
+            transaction_id: tx.transaction_id.clone(),
+            seller_id: tx.seller_id.clone(),
+            seller_name: tx.seller_name.clone(),
+            seller_telegram_id: tx.seller_telegram_id,
+            target_user_id: tx.target_user_id,
+            target_username: tx.target_username.clone(),
+            plan: tx.plan.clone(),
+            kind: "cancel".to_string(),
+            old_months: tx.months,
+            new_months: 0,
+            old_price: tx.price,
+            new_price: 0,
+            reason: reason.trim().to_string(),
+            status: "AutoUndone".to_string(),
+            requested_at: now_str.clone(),
+            resolved_at: now_str,
+            created_ts: now_utc.timestamp(),
+        };
+
+        self.seller_adjustments_coll()
+            .insert_one(doc! {
+                "adjustment_id": &adj.adjustment_id,
+                "transaction_id": &adj.transaction_id,
+                "seller_id": &adj.seller_id,
+                "seller_name": &adj.seller_name,
+                "seller_telegram_id": adj.seller_telegram_id,
+                "target_user_id": adj.target_user_id,
+                "target_username": &adj.target_username,
+                "plan": &adj.plan,
+                "kind": &adj.kind,
+                "old_months": adj.old_months,
+                "new_months": adj.new_months,
+                "old_price": adj.old_price,
+                "new_price": adj.new_price,
+                "reason": &adj.reason,
+                "status": &adj.status,
+                "requested_at": &adj.requested_at,
+                "resolved_at": &adj.resolved_at,
+                "created_ts": adj.created_ts,
+            })
+            .await?;
+
+        Ok(adj)
+    }
+
+    /// Cancel a transaction in DB & recompute seller totals. Caller performs userbot/expiry rollback.
+    pub async fn apply_transaction_cancel_db(&self, transaction_id: &str) -> Result<SellerTransaction> {
+        let Some(mut tx) = self.get_transaction_by_id(transaction_id).await? else {
+            anyhow::bail!("Transaksi tidak ditemukan.");
+        };
+        if tx.status == "Cancelled" {
+            anyhow::bail!("Transaksi {} sudah dibatalkan sebelumnya.", tx.transaction_id);
+        }
+        self.seller_transactions_coll()
+            .update_one(
+                doc! { "transaction_id": transaction_id },
+                doc! { "$set": { "status": "Cancelled", "settlement_status": "Unpaid", "settlement_id": "" } },
+            )
+            .await?;
+        self.recompute_seller_totals(&tx.seller_id).await?;
+        tx.status = "Cancelled".to_string();
+        tx.settlement_status = "Unpaid".to_string();
+        tx.settlement_id = String::new();
+        Ok(tx)
+    }
+
+    /// Change a transaction's `months` & `price` (keeping its original `unit_price` snapshot) & recompute seller totals.
+    /// Returns `(updated_tx, delta_months)` where `delta_months = new_months - old_months`.
+    pub async fn apply_transaction_months_change_db(
+        &self,
+        transaction_id: &str,
+        new_months: i64,
+    ) -> Result<(SellerTransaction, i64)> {
+        if !(1..=12).contains(&new_months) {
+            anyhow::bail!("Durasi bulan harus antara 1 hingga 12.");
+        }
+        let Some(mut tx) = self.get_transaction_by_id(transaction_id).await? else {
+            anyhow::bail!("Transaksi tidak ditemukan.");
+        };
+        if tx.status != "Success" {
+            anyhow::bail!("Hanya transaksi berstatus Success yang dapat diubah durasinya.");
+        }
+        let delta_months = new_months - tx.months;
+        let new_price = calculate_sale_amount(tx.unit_price, new_months);
+        self.seller_transactions_coll()
+            .update_one(
+                doc! { "transaction_id": transaction_id },
+                doc! { "$set": { "months": new_months, "price": new_price } },
+            )
+            .await?;
+        self.recompute_seller_totals(&tx.seller_id).await?;
+        tx.months = new_months;
+        tx.price = new_price;
+        Ok((tx, delta_months))
+    }
+
+    pub async fn get_adjustment_by_id(&self, adjustment_id: &str) -> Result<Option<SellerAdjustment>> {
+        let found = self
+            .seller_adjustments_coll()
+            .find_one(doc! { "adjustment_id": adjustment_id })
+            .await?;
+        Ok(found.map(|d| doc_adjustment(&d)))
+    }
+
+    pub async fn resolve_adjustment_status(
+        &self,
+        adjustment_id: &str,
+        new_status: &str,
+    ) -> Result<SellerAdjustment> {
+        let Some(mut adj) = self.get_adjustment_by_id(adjustment_id).await? else {
+            anyhow::bail!("Pengajuan koreksi tidak ditemukan.");
+        };
+        if adj.status != "Pending" {
+            anyhow::bail!("Pengajuan {} sudah berstatus {}.", adj.adjustment_id, adj.status);
+        }
+        let resolved_at = Utc::now()
+            .with_timezone(&Jakarta)
+            .format("%Y-%m-%d %H:%M:%S WIB")
+            .to_string();
+        self.seller_adjustments_coll()
+            .update_one(
+                doc! { "adjustment_id": adjustment_id },
+                doc! { "$set": { "status": new_status, "resolved_at": &resolved_at } },
+            )
+            .await?;
+        adj.status = new_status.to_string();
+        adj.resolved_at = resolved_at;
+        Ok(adj)
+    }
+
+    pub async fn list_adjustments(
+        &self,
+        status: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<SellerAdjustment>> {
+        let mut filter = doc! {};
+        if let Some(st) = status.filter(|s| !s.trim().is_empty() && *s != "all") {
+            filter.insert("status", st.trim());
+        }
+        let opts = FindOptions::builder()
+            .sort(doc! { "created_ts": -1 })
+            .limit(limit.clamp(1, 300))
+            .build();
+        let mut cursor = self
+            .seller_adjustments_coll()
+            .find(filter)
+            .with_options(opts)
+            .await?;
+        let mut out = Vec::new();
+        while let Some(d) = cursor.try_next().await? {
+            out.push(doc_adjustment(&d));
+        }
+        Ok(out)
     }
 
     /// Owner 1-click "Tandai Lunas Semua" from Admin Portal:
@@ -2098,5 +2487,36 @@ mod tests {
         );
         assert_eq!(format_period_range("2026-12-05", "2026-12-05"), "05 Des 2026");
         assert_eq!(format_period_range("", ""), "-");
+
+        let mut tx = SellerTransaction {
+            transaction_id: "TRX-20261205-00001".to_string(),
+            source_key: "1:1".to_string(),
+            seller_id: "SLR-0001".to_string(),
+            seller_name: "Farid".to_string(),
+            seller_telegram_id: 1,
+            target_user_id: 2,
+            target_username: "buyer".to_string(),
+            target_name: "Buyer".to_string(),
+            plan: "small".to_string(),
+            command: "/small".to_string(),
+            months: 1,
+            unit_price: 15_000,
+            price: 15_000,
+            date_wib: "2026-12-05".to_string(),
+            time_wib: "21:00:00".to_string(),
+            year: 2026,
+            month: 12,
+            created_ts: 1_000,
+            status: "Success".to_string(),
+            settlement_id: String::new(),
+            settlement_status: "Unpaid".to_string(),
+            prev_date_end_ts: None,
+            had_prem_before: false,
+        };
+        assert!(is_auto_undo_eligible(&tx, 1_300, false));
+        assert!(!is_auto_undo_eligible(&tx, 1_300, true)); // buyer logged in -> needs Owner approval
+        assert!(!is_auto_undo_eligible(&tx, 1_700, false)); // > 10 mins -> needs Owner approval
+        tx.had_prem_before = true;
+        assert!(!is_auto_undo_eligible(&tx, 1_300, false)); // renewal -> needs Owner approval
     }
 }

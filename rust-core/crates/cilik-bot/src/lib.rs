@@ -238,6 +238,75 @@ impl BotManager {
         ))
     }
 
+    /// Cancel a transaction and cleanly roll back the buyer's `prem`, `date_end`, and running userbot if applicable.
+    /// - If this was a renewal (`prev_date_end_ts` still in the future), restores the original expiry without stopping their userbot.
+    /// - If this was a new activation (or previously expired), revokes `prem`, expires `date_end`, and unloads the userbot immediately.
+    pub async fn execute_cancel_transaction_and_rollback(
+        &self,
+        transaction_id: &str,
+    ) -> Result<cilik_db::SellerTransaction> {
+        let tx = self.db.apply_transaction_cancel_db(transaction_id).await?;
+        let now_utc = Utc::now();
+
+        if let Some(prev_ts) = tx.prev_date_end_ts {
+            if prev_ts > now_utc.timestamp() {
+                if let Some(prev_dt) = chrono::DateTime::<Utc>::from_timestamp(prev_ts, 0) {
+                    let _ = self.db.set_date_end(tx.target_user_id, prev_dt).await;
+                    self.clients.set_expiry_cache(tx.target_user_id, Some(prev_dt));
+                    return Ok(tx);
+                }
+            }
+        }
+
+        // New buyer or previously expired -> revoke access & stop client if they already logged in
+        if !self.config.is_admin(tx.target_user_id) {
+            let _ = self.db.remove_prem(tx.target_user_id).await;
+            let _ = self.db.set_date_end(tx.target_user_id, now_utc).await;
+            self.expire_and_unload_user(tx.target_user_id, Some(now_utc))
+                .await;
+        }
+        Ok(tx)
+    }
+
+    /// Change a transaction's duration (`months` & `price`) and shift the buyer's `date_end` smoothly
+    /// without logging out or interrupting their active userbot.
+    pub async fn execute_change_transaction_months(
+        &self,
+        transaction_id: &str,
+        new_months: i64,
+    ) -> Result<(cilik_db::SellerTransaction, i64, chrono::DateTime<Utc>)> {
+        let (tx, delta_months) = self
+            .db
+            .apply_transaction_months_change_db(transaction_id, new_months)
+            .await?;
+
+        let now_utc = Utc::now();
+        let cur_exp = self
+            .db
+            .get_date_end(tx.target_user_id)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(now_utc);
+        let shifted = cur_exp + ChronoDuration::days(delta_months * 30);
+
+        // Safety floor: never accidentally expire a buyer who was reduced from e.g. 3 months -> 1 month
+        let purchase_dt =
+            chrono::DateTime::<Utc>::from_timestamp(tx.created_ts, 0).unwrap_or(now_utc);
+        let min_expected = purchase_dt + ChronoDuration::days(new_months * 30);
+        let final_exp = if shifted < min_expected && delta_months < 0 {
+            min_expected
+        } else {
+            shifted
+        };
+
+        self.db.set_date_end(tx.target_user_id, final_exp).await?;
+        self.clients
+            .set_expiry_cache(tx.target_user_id, Some(final_exp));
+
+        Ok((tx, delta_months, final_exp))
+    }
+
     /// Spawn all control-plane background loops (expiry cleanup, revoke notifier, 04:30 WIB reminders).
     pub fn spawn_background_loops(&self, cancel: CancellationToken) {
         // 1. Revoked session notifier (every 30s)

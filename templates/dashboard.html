@@ -776,6 +776,30 @@
                 </div>
             </div>
 
+            <!-- Pending Cancel / Duration Adjustments Notification Card -->
+            <div id="pendingAdjCard" class="card-panel mb-3 d-none" style="border:1.5px solid #0284c7;background:linear-gradient(135deg,#f0f9ff,#f8fbff);">
+                <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                    <h6 class="mb-0 text-primary"><i class="bi bi-pencil-square me-1"></i> Pengajuan Batal / Koreksi Durasi (<span id="pendingAdjCount">0</span>)</h6>
+                    <button class="btn btn-sm btn-outline-blue" onclick="loadPendingAdjustments()"><i class="bi bi-arrow-clockwise"></i></button>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-sm table-hover align-middle mb-0">
+                        <thead>
+                            <tr>
+                                <th>ID</th>
+                                <th>Transaksi</th>
+                                <th>Seller</th>
+                                <th>Target</th>
+                                <th>Perubahan</th>
+                                <th>Waktu</th>
+                                <th class="text-end">Konfirmasi</th>
+                            </tr>
+                        </thead>
+                        <tbody id="pendingAdjTbody"></tbody>
+                    </table>
+                </div>
+            </div>
+
             <!-- Sub-navigation inside Penjualan Seller -->
             <div class="card-panel">
                 <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
@@ -1500,7 +1524,7 @@
         toggleSidebar(false);
 
         if (tab === 'analytics' && cachedStats) renderAllAnalyticsCharts(cachedStats);
-        if (tab === 'sales-sellers') { loadSalesOverview(); loadSellersList(1); loadSettlementsList(); }
+        if (tab === 'sales-sellers') { loadSalesOverview(); loadSellersList(1); loadSettlementsList(); loadPendingAdjustments(); }
         if (tab === 'sales-monthly') loadMonthlySales();
         if (tab === 'sales-prices') loadPlanPrices();
         if (tab === 'clients') loadClients();
@@ -2140,7 +2164,7 @@
         if (document.getElementById('tab-clients').classList.contains('active')) loadClients();
         if (document.getElementById('tab-prem').classList.contains('active')) loadPrem();
         if (document.getElementById('tab-suggestions').classList.contains('active')) loadSuggestions();
-        if (document.getElementById('tab-sales-sellers').classList.contains('active')) { loadSalesOverview(); loadSellersList(sellersPage); loadSettlementsList(); }
+        if (document.getElementById('tab-sales-sellers').classList.contains('active')) { loadSalesOverview(); loadSellersList(sellersPage); loadSettlementsList(); loadPendingAdjustments(); }
         if (document.getElementById('tab-sales-monthly').classList.contains('active')) loadMonthlySales();
         if (document.getElementById('tab-sales-prices').classList.contains('active')) loadPlanPrices();
     }
@@ -2406,10 +2430,73 @@
                     <td class="fw-bold text-primary">${fmtRp(t.price)}</td>
                     <td><span class="status-pill ${pill}">${escapeHtml(t.status)}</span></td>
                     <td>${t.status === 'Success' ? fmtSettlementBadge(t.settlement_status, t.settlement_id) : '<span class="text-muted small">-</span>'}</td>
-                    <td class="text-end"><button class="btn btn-sm ${t.status === 'Success' ? 'btn-outline-danger' : 'btn-outline-success'}" onclick="updateTxStatus('${escapeHtml(t.transaction_id)}','${nextSt}')">${btnLabel}</button></td>
+                    <td class="text-end">
+                        <div class="btn-group btn-group-sm">
+                            ${t.status === 'Success' ? `<button class="btn btn-outline-blue" title="Edit Durasi Bulan" onclick="editTxMonths('${escapeHtml(t.transaction_id)}', ${t.months})"><i class="bi bi-pencil"></i> Bln</button>` : ''}
+                            <button class="btn ${t.status === 'Success' ? 'btn-outline-danger' : 'btn-outline-success'}" onclick="updateTxStatus('${escapeHtml(t.transaction_id)}','${nextSt}')">${btnLabel}</button>
+                        </div>
+                    </td>
                 </tr>`;
             }).join('');
         } catch (e) { console.error(e); }
+    }
+
+    async function editTxMonths(txId, curMonths) {
+        const val = prompt(`Ubah durasi bulan untuk transaksi ${txId} (saat ini ${curMonths} bulan).\nMasukkan jumlah bulan yang benar (1–12).\nMasa aktif buyer akan otomatis disesuaikan tanpa perlu login ulang:`, String(curMonths));
+        if (val === null) return;
+        const m = parseInt(val.trim(), 10);
+        if (isNaN(m) || m < 1 || m > 12) { showToast('Durasi bulan harus angka 1 sampai 12!', false); return; }
+        if (m === curMonths) return;
+        const r = await postForm('/api/sales/transactions/edit_months', { transaction_id: txId, months: m });
+        if (r) { showToast(r.message, r.success); loadSalesTransactions(); loadSalesOverview(); loadSellersList(sellersPage); }
+    }
+
+    async function loadPendingAdjustments() {
+        try {
+            const res = await fetch('/api/sales/adjustments?status=Pending');
+            const data = await res.json();
+            const list = data.adjustments || [];
+            const card = document.getElementById('pendingAdjCard');
+            document.getElementById('pendingAdjCount').textContent = list.length;
+            if (!list.length) { card.classList.add('d-none'); return; }
+            card.classList.remove('d-none');
+            document.getElementById('pendingAdjTbody').innerHTML = list.map(a => {
+                const target = a.target_username ? '@' + a.target_username : ('ID ' + a.target_user_id);
+                const change = a.kind === 'change_months'
+                    ? `<b>${a.old_months} bln</b> (${fmtRp(a.old_price)}) → <b class="text-primary">${a.new_months} bln</b> (${fmtRp(a.new_price)})`
+                    : `<span class="text-danger fw-semibold">Batal &amp; Cabut Akses</span> (${fmtRp(a.old_price)} → Rp0)`;
+                return `<tr>
+                    <td class="font-monospace fw-bold text-primary">${escapeHtml(a.adjustment_id)}</td>
+                    <td class="font-monospace small">${escapeHtml(a.transaction_id)}</td>
+                    <td><b>${escapeHtml(a.seller_name)}</b> <span class="text-muted small">(${escapeHtml(a.seller_id)})</span></td>
+                    <td>${escapeHtml(target)}</td>
+                    <td class="small">${change}</td>
+                    <td class="small text-muted">${escapeHtml(a.requested_at)}</td>
+                    <td class="text-end">
+                        <div class="btn-group btn-group-sm">
+                            <button class="btn btn-success" onclick="handleAdjustmentAction('${escapeHtml(a.adjustment_id)}','approve')"><i class="bi bi-check-lg me-1"></i> Setujui</button>
+                            <button class="btn btn-outline-danger" onclick="handleAdjustmentAction('${escapeHtml(a.adjustment_id)}','reject')"><i class="bi bi-x-lg"></i> Tolak</button>
+                        </div>
+                    </td>
+                </tr>`;
+            }).join('');
+        } catch (e) { console.error(e); }
+    }
+
+    async function handleAdjustmentAction(adjId, action) {
+        const msg = action === 'approve'
+            ? `Setujui pengajuan koreksi ${adjId}? Akses/masa aktif buyer dan tagihan seller akan otomatis disesuaikan.`
+            : `Tolak pengajuan koreksi ${adjId}?`;
+        if (!confirm(msg)) return;
+        const r = await postForm('/api/sales/adjustments/action', { adjustment_id: adjId, action });
+        if (r) {
+            showToast(r.message, r.success);
+            loadPendingAdjustments();
+            loadSalesTransactions();
+            loadSellersList(sellersPage);
+            loadSalesOverview();
+            if (currentSellerDetailId) reloadSellerDetail();
+        }
     }
 
     async function loadSettlementsList() {
@@ -2490,8 +2577,11 @@
     }
 
     async function updateTxStatus(txId, status) {
-        if (!confirm(`Ubah status transaksi ${txId} menjadi ${status}?`)) return;
-        const r = await postForm('/api/sales/transactions/status', { transaction_id: txId, status });
+        const msg = status === 'Cancelled'
+            ? `Batalkan transaksi ${txId}?\n\nAkses/masa aktif buyer juga akan otomatis di-rollback dan tagihan seller dikurangi.`
+            : `Pulihkan status transaksi ${txId} menjadi ${status}?`;
+        if (!confirm(msg)) return;
+        const r = await postForm('/api/sales/transactions/status', { transaction_id: txId, status, rollback: status === 'Cancelled' ? 'true' : 'false' });
         if (r) { showToast(r.message, r.success); loadSalesTransactions(); loadSalesOverview(); loadSellersList(sellersPage); }
     }
 
