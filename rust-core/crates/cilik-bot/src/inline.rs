@@ -5,7 +5,7 @@ use crate::BotManager;
 use chrono_tz::Asia::Jakarta;
 use cilik_plugins::plugins::escape_html;
 use cilik_plugins::plugins::media_dl::{
-    download_url_to_temp_with_ua, resolve_youtube_streams, search_images, search_youtube,
+    download_url_to_temp_with_ua, resolve_youtube_streams, search_image_items, search_youtube,
     transcode_file_to_mp3,
 };
 use cilik_plugins::plugins::utilities::{eval_math_expr, map_unicode_font, to_smallcaps};
@@ -464,30 +464,23 @@ impl BotManager {
             )];
         }
 
-        let mut urls = search_images(&self.http, search_q, 30).await;
-        // Prefer standard JPEG/PNG URLs first so Telegram InlineQueryResultPhoto renders reliably
-        urls.sort_by_key(|u| {
-            let l = u.to_ascii_lowercase();
-            if l.contains(".jpg") || l.contains(".jpeg") {
-                0
-            } else if l.contains(".png") {
-                1
-            } else {
-                2
-            }
-        });
-
+        let items = search_image_items(&self.http, search_q, 25).await;
         let safe_q = escape_html(search_q);
-        let results: Vec<Value> = urls
+        // Short deterministic hash of query so Telegram never collides inline result IDs across queries
+        let qhash = search_q
+            .bytes()
+            .fold(0u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32));
+
+        let results: Vec<Value> = items
             .into_iter()
             .take(20)
             .enumerate()
-            .map(|(i, url)| {
+            .map(|(i, item)| {
                 json!({
                     "type": "photo",
-                    "id": format!("pic_{i}"),
-                    "photo_url": url,
-                    "thumbnail_url": url,
+                    "id": format!("pic_{qhash:x}_{i}"),
+                    "photo_url": item.photo_url,
+                    "thumbnail_url": item.thumb_url,
                     "title": search_q,
                     "caption": format!("Hasil pencarian untuk <code>{safe_q}</code>"),
                     "parse_mode": "HTML"

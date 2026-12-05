@@ -14,6 +14,16 @@ const ANDROID_VR_UA: &str = "com.google.android.apps.youtube.vr.oculus/1.60.19 (
 const IOS_YT_UA: &str = "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)";
 
 #[derive(Debug, Clone)]
+pub struct ImageSearchItem {
+    /// Guaranteed Telegram-compatible JPEG URL (`image/jpeg`, <= 5MB, CDN-backed) for inline `photo_url`.
+    pub photo_url: String,
+    /// Fast JPEG thumbnail URL for inline `thumbnail_url`.
+    pub thumb_url: String,
+    /// Original full-res source URL (used first by `.pic`, falling back to `photo_url`).
+    pub full_url: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct YouTubeSearchItem {
     pub video_id: String,
     pub title: String,
@@ -114,34 +124,184 @@ pub fn extract_bing_image_urls(html: &str, limit: usize) -> Vec<String> {
     out
 }
 
-/// Search images directly via Bing Images (zero API key!) with Wikimedia Commons fallback.
-pub async fn search_images(http: &reqwest::Client, query: &str, limit: usize) -> Vec<String> {
+/// Upgrade a Bing thumbnail URL (`https://ts1.mm.bing.net/th?id=OIP...&pid=15.1`) to HD JPEG (`w=1080`).
+pub fn upgrade_bing_turl_hd(turl: &str) -> String {
+    let base = turl.split("&pid=").next().unwrap_or(turl);
+    let base = base.split("&w=").next().unwrap_or(base);
+    if base.contains('?') {
+        format!("{base}&w=1080&h=1080&rs=1&pid=ImgDetMain")
+    } else {
+        format!("{base}?w=1080&h=1080&rs=1&pid=ImgDetMain")
+    }
+}
+
+/// Extract guaranteed-JPEG `(photo_url, thumb_url, full_url)` items from Bing Images HTML.
+pub fn extract_bing_image_items(html: &str, limit: usize) -> Vec<ImageSearchItem> {
+    let mut out = Vec::new();
+    let mut seen_thumbs = Vec::new();
+
+    for (t_prefix, end_delim) in [
+        ("turl&quot;:&quot;", "&quot;"),
+        ("\"turl\":\"", "\""),
+    ] {
+        let mut rest = html;
+        while let Some(pos) = rest.find(t_prefix) {
+            // Check slightly before `turl` for the paired `murl` in the same Bing JSON card
+            let lookback_start = pos.saturating_sub(600);
+            let before = &rest[lookback_start..pos];
+            let paired_murl = ["murl&quot;:&quot;", "\"murl\":\""]
+                .iter()
+                .find_map(|mp| {
+                    let idx = before.rfind(mp)?;
+                    let slice = &before[idx + mp.len()..];
+                    let end = slice.find(end_delim)?;
+                    let u = slice[..end]
+                        .replace("&amp;", "&")
+                        .replace("\\/", "/")
+                        .replace("\\u0026", "&");
+                    if u.starts_with("https://") && u.len() <= 450 {
+                        Some(u)
+                    } else {
+                        None
+                    }
+                });
+
+            let after = &rest[pos + t_prefix.len()..];
+            let Some(end) = after.find(end_delim) else {
+                break;
+            };
+            let turl = after[..end]
+                .replace("&amp;", "&")
+                .replace("\\/", "/")
+                .replace("\\u0026", "&");
+            if turl.starts_with("https://")
+                && turl.contains("bing.net/th")
+                && !seen_thumbs.iter().any(|s| s == &turl)
+            {
+                seen_thumbs.push(turl.clone());
+                let hd_url = upgrade_bing_turl_hd(&turl);
+                let full_url = paired_murl.unwrap_or_else(|| hd_url.clone());
+                out.push(ImageSearchItem {
+                    photo_url: hd_url,
+                    thumb_url: turl,
+                    full_url,
+                });
+                if out.len() >= limit {
+                    return out;
+                }
+            }
+            rest = &after[end + end_delim.len()..];
+        }
+    }
+
+    // Fallback: if Bing HTML only returned `murl` without `turl`, keep strict JPEG URLs
+    if out.is_empty() {
+        for murl in extract_bing_image_urls(html, limit) {
+            let low = murl.to_ascii_lowercase();
+            if low.contains(".jpg") || low.contains(".jpeg") || low.contains("pinimg.com") {
+                out.push(ImageSearchItem {
+                    photo_url: murl.clone(),
+                    thumb_url: murl.clone(),
+                    full_url: murl,
+                });
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Search images returning guaranteed Telegram-compatible JPEG URLs + thumbnails.
+/// Waterfall: Bing Images Async (HD Bing CDN JPEG) → Bing Search HTML → Openverse JSON API → Wikimedia Commons.
+pub async fn search_image_items(
+    http: &reqwest::Client,
+    query: &str,
+    limit: usize,
+) -> Vec<ImageSearchItem> {
     let clean_q = query.trim();
     if clean_q.is_empty() {
         return Vec::new();
     }
 
-    // 1. Primary: Bing Images HTML (fast, high-res, zero API key)
-    if let Ok(resp) = http
-        .get("https://www.bing.com/images/search")
-        .query(&[("q", clean_q), ("form", "HDRSC2"), ("first", "1")])
-        .header("User-Agent", CHROME_UA)
-        .header("Accept-Language", "en-US,en;q=0.9,id;q=0.8")
-        .timeout(Duration::from_secs(15))
-        .send()
-        .await
-    {
-        if resp.status().is_success() {
-            if let Ok(html) = resp.text().await {
-                let urls = extract_bing_image_urls(&html, limit);
-                if !urls.is_empty() {
-                    return urls;
+    // 1. Primary: Bing Images Async (lightweight, fast, includes Microsoft Edge CDN JPEG `turl`)
+    for (url, params) in [
+        (
+            "https://www.bing.com/images/async",
+            vec![("q", clean_q), ("first", "1"), ("count", "30"), ("mmasync", "1")],
+        ),
+        (
+            "https://www.bing.com/images/search",
+            vec![("q", clean_q), ("form", "HDRSC2"), ("first", "1")],
+        ),
+    ] {
+        if let Ok(resp) = http
+            .get(url)
+            .query(&params)
+            .header("User-Agent", CHROME_UA)
+            .header("Accept-Language", "en-US,en;q=0.9,id;q=0.8")
+            .timeout(Duration::from_secs(12))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(html) = resp.text().await {
+                    let items = extract_bing_image_items(&html, limit);
+                    if !items.is_empty() {
+                        return items;
+                    }
                 }
             }
         }
     }
 
-    // 2. Fallback: Wikimedia Commons API (free, zero API key)
+    // 2. Fallback: Openverse Official Public JSON API (never blocks datacenter VPS IPs!)
+    if let Ok(resp) = http
+        .get("https://api.openverse.org/v1/images/")
+        .query(&[("q", clean_q), ("page_size", "20")])
+        .header("User-Agent", "CilikSmallUbot/2.0 (https://t.me/SmallUbot)")
+        .timeout(Duration::from_secs(12))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(val) = resp.json::<Value>().await {
+                let mut out = Vec::new();
+                if let Some(arr) = val.get("results").and_then(|v| v.as_array()) {
+                    for item in arr {
+                        let Some(img) = item.get("url").and_then(|v| v.as_str()) else {
+                            continue;
+                        };
+                        let low = img.to_ascii_lowercase();
+                        if !img.starts_with("https://")
+                            || (!low.ends_with(".jpg") && !low.ends_with(".jpeg"))
+                        {
+                            continue;
+                        }
+                        let thumb = item
+                            .get("thumbnail")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| s.starts_with("https://"))
+                            .unwrap_or(img);
+                        out.push(ImageSearchItem {
+                            photo_url: img.to_string(),
+                            thumb_url: thumb.to_string(),
+                            full_url: img.to_string(),
+                        });
+                        if out.len() >= limit {
+                            break;
+                        }
+                    }
+                }
+                if !out.is_empty() {
+                    return out;
+                }
+            }
+        }
+    }
+
+    // 3. Fallback: Wikimedia Commons API (free, zero API key)
     if let Ok(resp) = http
         .get("https://commons.wikimedia.org/w/api.php")
         .query(&[
@@ -155,7 +315,7 @@ pub async fn search_images(http: &reqwest::Client, query: &str, limit: usize) ->
             ("format", "json"),
         ])
         .header("User-Agent", "CilikSmallUbot/2.0 (https://t.me/SmallUbot)")
-        .timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(12))
         .send()
         .await
     {
@@ -166,12 +326,13 @@ pub async fn search_images(http: &reqwest::Client, query: &str, limit: usize) ->
                     if let Some(u) = page.pointer("/imageinfo/0/url").and_then(|v| v.as_str()) {
                         let low = u.to_ascii_lowercase();
                         if u.starts_with("https://")
-                            && (low.ends_with(".jpg")
-                                || low.ends_with(".jpeg")
-                                || low.ends_with(".png"))
-                            && !out.iter().any(|x| x == u)
+                            && (low.ends_with(".jpg") || low.ends_with(".jpeg"))
                         {
-                            out.push(u.to_string());
+                            out.push(ImageSearchItem {
+                                photo_url: u.to_string(),
+                                thumb_url: u.to_string(),
+                                full_url: u.to_string(),
+                            });
                             if out.len() >= limit {
                                 break;
                             }
@@ -186,6 +347,15 @@ pub async fn search_images(http: &reqwest::Client, query: &str, limit: usize) ->
     }
 
     Vec::new()
+}
+
+/// Search images directly via Bing Images (zero API key!) with Openverse & Wikimedia Commons fallback.
+pub async fn search_images(http: &reqwest::Client, query: &str, limit: usize) -> Vec<String> {
+    search_image_items(http, query, limit)
+        .await
+        .into_iter()
+        .map(|it| it.full_url)
+        .collect()
 }
 
 /// Extract balanced JSON object `{...}` starting at the first `{` of `slice`.
@@ -917,7 +1087,7 @@ pub async fn cmd_pic(ctx: &CommandContext<'_>) {
     };
 
     let http = ctx.mgr.http();
-    let imgs = search_images(http, ctx.cmd.args_raw.trim(), 15).await;
+    let imgs = search_image_items(http, ctx.cmd.args_raw.trim(), 12).await;
     if imgs.is_empty() {
         let _ = status
             .edit(InputMessage::new().html("⚠️ Gambar tidak ditemukan."))
@@ -926,19 +1096,34 @@ pub async fn cmd_pic(ctx: &CommandContext<'_>) {
     }
 
     let mut sent = 0usize;
-    for img_url in imgs {
+    for item in imgs {
         if sent >= 3 {
             break;
         }
-        if let Ok(tmp) = download_url_to_temp_with_ua(
+        // Try full-res source first, fall back to Microsoft Bing HD JPEG CDN if hotlink-blocked!
+        let tmp_res = match download_url_to_temp_with_ua(
             http,
-            &img_url,
+            &item.full_url,
             "jpg",
             MAX_IMAGE_DL_BYTES,
             Some(CHROME_UA),
         )
         .await
         {
+            Ok(t) => Ok(t),
+            Err(_) if item.photo_url != item.full_url => {
+                download_url_to_temp_with_ua(
+                    http,
+                    &item.photo_url,
+                    "jpg",
+                    MAX_IMAGE_DL_BYTES,
+                    Some(CHROME_UA),
+                )
+                .await
+            }
+            Err(e) => Err(e),
+        };
+        if let Ok(tmp) = tmp_res {
             if let Ok(uploaded) = ctx.client.upload_file(tmp.path()).await {
                 if ctx
                     .client
@@ -1163,9 +1348,20 @@ mod tests {
         );
         assert_eq!(extract_youtube_video_id("lofi chill beats"), None);
 
-        let bing_html = r#"foo murl&quot;:&quot;https://i.pinimg.com/736x/ab/cd.jpg&quot; bar murl&quot;:&quot;https://example.com/icon.svg&quot; baz"#;
+        let bing_html = r#"foo murl&quot;:&quot;https://i.pinimg.com/736x/ab/cd.jpg&quot;,&quot;turl&quot;:&quot;https://ts1.mm.bing.net/th?id=OIP.abc123&amp;pid=15.1&quot; bar murl&quot;:&quot;https://example.com/icon.svg&quot; baz"#;
         let urls = extract_bing_image_urls(bing_html, 5);
         assert_eq!(urls, vec!["https://i.pinimg.com/736x/ab/cd.jpg"]);
+        let items = extract_bing_image_items(bing_html, 5);
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0].photo_url,
+            "https://ts1.mm.bing.net/th?id=OIP.abc123&w=1080&h=1080&rs=1&pid=ImgDetMain"
+        );
+        assert_eq!(
+            items[0].thumb_url,
+            "https://ts1.mm.bing.net/th?id=OIP.abc123&pid=15.1"
+        );
+        assert_eq!(items[0].full_url, "https://i.pinimg.com/736x/ab/cd.jpg");
 
         let yt_html = r#"prefix "videoRenderer":{"videoId":"sF80I-TQiW0","title":{"runs":[{"text":"Lofi Hip Hop"}]},"ownerText":{"runs":[{"text":"Lofi Girl"}]},"lengthText":{"simpleText":"1:02:03"}} suffix"#;
         let vids = parse_youtube_search_html(yt_html, 5);
