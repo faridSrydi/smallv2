@@ -47,7 +47,11 @@ impl NoteEntry {
                 file_id: None,
             }),
             bson::Bson::Document(d) => {
-                let content = d.get_str("content").unwrap_or("").to_string();
+                let content = d
+                    .get_str("content")
+                    .or_else(|_| d.get_str("caption"))
+                    .unwrap_or("")
+                    .to_string();
                 let buttons = d
                     .get_array("buttons")
                     .map(|arr| {
@@ -58,8 +62,9 @@ impl NoteEntry {
                     .unwrap_or_default();
                 let media_type = d
                     .get_str("media_type")
+                    .or_else(|_| d.get_str("type"))
                     .ok()
-                    .filter(|s| !s.is_empty())
+                    .filter(|s| !s.is_empty() && *s != "text")
                     .map(String::from);
                 let file_id = d
                     .get_str("file_id")
@@ -216,6 +221,35 @@ impl AppDatabase {
         Ok(())
     }
 
+    pub async fn get_pmpermit_entry(&self, user_id: i64) -> Result<Option<NoteEntry>> {
+        let coll: Collection<Document> = self.db_ubot().collection("pmpermit");
+        let Some(d) = coll.find_one(doc! { "user_id": user_id }).await? else {
+            return Ok(None);
+        };
+        Ok(d.get("template").and_then(NoteEntry::from_bson))
+    }
+
+    pub async fn set_pmpermit_entry(&self, user_id: i64, entry: &NoteEntry) -> Result<()> {
+        let coll: Collection<Document> = self.db_ubot().collection("pmpermit");
+        coll.update_one(
+            doc! { "user_id": user_id },
+            doc! { "$set": { "template": bson::Bson::Document(entry.to_bson_doc()) } },
+        )
+        .upsert(true)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn reset_pmpermit_entry(&self, user_id: i64) -> Result<()> {
+        let coll: Collection<Document> = self.db_ubot().collection("pmpermit");
+        coll.update_one(
+            doc! { "user_id": user_id },
+            doc! { "$unset": { "template": "" } },
+        )
+        .await?;
+        Ok(())
+    }
+
     pub async fn is_pm_approved(&self, owner_uid: i64, peer_uid: i64) -> Result<bool> {
         let coll: Collection<Document> = self.db_ubot().collection("approv");
         let found = coll.find_one(doc! { "user_id": owner_uid }).await?;
@@ -283,16 +317,52 @@ impl AppDatabase {
         let Ok(notes) = d.get_document("notes") else {
             return Ok(None);
         };
-        if let Some(v) = notes.get(name) {
-            return Ok(NoteEntry::from_bson(v));
-        }
-        let lower = name.to_ascii_lowercase();
-        for (k, v) in notes {
-            if k.to_ascii_lowercase() == lower {
-                return Ok(NoteEntry::from_bson(v));
+        let mut found = notes.get(name).and_then(NoteEntry::from_bson);
+        let mut matched_key = name.to_string();
+        if found.is_none() {
+            let lower = name.to_ascii_lowercase();
+            for (k, v) in notes {
+                if k.to_ascii_lowercase() == lower {
+                    found = NoteEntry::from_bson(v);
+                    matched_key = k.clone();
+                    break;
+                }
             }
         }
-        Ok(None)
+        if let Some(ref mut entry) = found {
+            if entry.buttons.is_empty() {
+                if let Ok(legacy_btns) = self.get_legacy_note_buttons(user_id, &matched_key).await {
+                    if !legacy_btns.is_empty() {
+                        entry.buttons = legacy_btns;
+                    }
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    async fn get_legacy_note_buttons(&self, user_id: i64, name: &str) -> Result<Vec<String>> {
+        let coll: Collection<Document> = self.db_bot().collection("notesbuttonsample");
+        let Some(d) = coll.find_one(doc! { "user_id": user_id }).await? else {
+            return Ok(Vec::new());
+        };
+        let Ok(btn_map) = d.get_document("buttons") else {
+            return Ok(Vec::new());
+        };
+        let lower = name.to_ascii_lowercase();
+        let arr_opt = btn_map.get_array(name).ok().or_else(|| {
+            btn_map
+                .iter()
+                .find(|(k, _)| k.to_ascii_lowercase() == lower)
+                .and_then(|(_, v)| v.as_array())
+        });
+        Ok(arr_opt
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default())
     }
 
     pub async fn get_text_note(&self, user_id: i64, name: &str) -> Result<Option<String>> {
@@ -345,17 +415,55 @@ impl AppDatabase {
     // ==================== FILTERS (`bot.filtertextsample`) ====================
 
     pub async fn save_text_filter(&self, user_id: i64, trigger: &str, reply: &str) -> Result<()> {
+        let entry = NoteEntry {
+            content: reply.to_string(),
+            ..Default::default()
+        };
+        self.save_rich_filter(user_id, trigger, &entry).await
+    }
+
+    pub async fn save_rich_filter(
+        &self,
+        user_id: i64,
+        trigger: &str,
+        entry: &NoteEntry,
+    ) -> Result<()> {
         let coll: Collection<Document> = self.db_bot().collection("filtertextsample");
+        let val = if entry.has_buttons() || entry.has_media() {
+            bson::Bson::Document(entry.to_bson_doc())
+        } else {
+            bson::Bson::String(entry.content.clone())
+        };
         coll.update_one(
             doc! { "user_id": user_id },
-            doc! { "$set": { format!("filter.{trigger}"): reply } },
+            doc! { "$set": { format!("filter.{trigger}"): val } },
         )
         .upsert(true)
         .await?;
         Ok(())
     }
 
-    pub async fn get_all_text_filters(&self, user_id: i64) -> Result<HashMap<String, String>> {
+    pub async fn get_rich_filter(&self, user_id: i64, trigger: &str) -> Result<Option<NoteEntry>> {
+        let coll: Collection<Document> = self.db_bot().collection("filtertextsample");
+        let Some(d) = coll.find_one(doc! { "user_id": user_id }).await? else {
+            return Ok(None);
+        };
+        let Ok(map) = d.get_document("filter") else {
+            return Ok(None);
+        };
+        if let Some(v) = map.get(trigger) {
+            return Ok(NoteEntry::from_bson(v));
+        }
+        let lower = trigger.to_ascii_lowercase();
+        for (k, v) in map {
+            if k.to_ascii_lowercase() == lower {
+                return Ok(NoteEntry::from_bson(v));
+            }
+        }
+        Ok(None)
+    }
+
+    pub async fn get_all_rich_filters(&self, user_id: i64) -> Result<HashMap<String, NoteEntry>> {
         let coll: Collection<Document> = self.db_bot().collection("filtertextsample");
         let Some(d) = coll.find_one(doc! { "user_id": user_id }).await? else {
             return Ok(HashMap::new());
@@ -365,11 +473,27 @@ impl AppDatabase {
         };
         let mut out = HashMap::new();
         for (k, v) in map {
-            if let Some(s) = v.as_str() {
-                out.insert(k.clone(), s.to_string());
+            if let Some(entry) = NoteEntry::from_bson(v) {
+                out.insert(k.to_ascii_lowercase(), entry);
             }
         }
         Ok(out)
+    }
+
+    pub async fn list_rich_filters(&self, user_id: i64) -> Result<Vec<(String, NoteEntry)>> {
+        let mut out: Vec<(String, NoteEntry)> =
+            self.get_all_rich_filters(user_id).await?.into_iter().collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(out)
+    }
+
+    pub async fn get_all_text_filters(&self, user_id: i64) -> Result<HashMap<String, String>> {
+        Ok(self
+            .get_all_rich_filters(user_id)
+            .await?
+            .into_iter()
+            .map(|(k, v)| (k, v.content))
+            .collect())
     }
 
     pub async fn delete_filter(&self, user_id: i64, trigger: &str) -> Result<()> {
@@ -379,6 +503,12 @@ impl AppDatabase {
             doc! { "$unset": { format!("filter.{trigger}"): "" } },
         )
         .await?;
+        Ok(())
+    }
+
+    pub async fn delete_all_filters(&self, user_id: i64) -> Result<()> {
+        let coll: Collection<Document> = self.db_bot().collection("filtertextsample");
+        coll.delete_one(doc! { "user_id": user_id }).await?;
         Ok(())
     }
 

@@ -53,7 +53,9 @@ pub fn extract_note_buttons(raw: &str) -> (String, Vec<String>) {
             continue;
         };
 
-        let target = target_and_rest[..close_p].trim();
+        // Strip optional `//` right after `buttonurl:` (supports both `buttonurl:https://...` and `buttonurl://https://...`)
+        let raw_t = target_and_rest[..close_p].trim();
+        let target = raw_t.strip_prefix("//").unwrap_or(raw_t).trim();
         let label_trimmed = label.trim();
         if label_trimmed.is_empty() || target.is_empty() || label_trimmed.contains('\n') {
             cleaned.push_str(&rest[..open_b + 1]);
@@ -91,6 +93,18 @@ pub fn build_note_inline_keyboard(
     orig_msg_id: i32,
     chat_id: i64,
 ) -> Option<Value> {
+    build_inline_keyboard_with_cb(buttons, owner_uid, orig_msg_id, chat_id, "call_notes_sample")
+}
+
+/// Shared inline keyboard builder for Notes (`call_notes_sample`), Filters (`call_filter_sample`),
+/// and PM Permit (`call_notes_sample` so PM Permit buttons can jump to any saved Note!).
+pub fn build_inline_keyboard_with_cb(
+    buttons: &[String],
+    owner_uid: i64,
+    orig_msg_id: i32,
+    chat_id: i64,
+    cb_prefix: &str,
+) -> Option<Value> {
     let mut rows: Vec<Vec<Value>> = Vec::new();
     let mut temp_row: Vec<Value> = Vec::new();
 
@@ -104,13 +118,17 @@ pub fn build_note_inline_keyboard(
         let Some(inner) = rhs.strip_suffix(')') else {
             continue;
         };
-        let Some(raw_target) = inner
+        let Some(raw_after_scheme) = inner
             .get(..10)
             .filter(|p| p.eq_ignore_ascii_case("buttonurl:"))
             .map(|_| inner[10..].trim())
         else {
             continue;
         };
+        let raw_target = raw_after_scheme
+            .strip_prefix("//")
+            .unwrap_or(raw_after_scheme)
+            .trim();
 
         let same_row = raw_target.to_ascii_lowercase().contains(":same");
         let target = raw_target
@@ -123,14 +141,21 @@ pub fn build_note_inline_keyboard(
         }
 
         let target_lower = target.to_ascii_lowercase();
-        let is_url = target_lower.starts_with("http://")
+        let is_username = target.starts_with('@')
+            && target.len() > 3
+            && target[1..].chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        let is_url = is_username
+            || target_lower.starts_with("http://")
             || target_lower.starts_with("https://")
             || target_lower.starts_with("tg://")
             || target_lower.contains("t.me/")
-            || target_lower.contains("telegram.me/");
+            || target_lower.contains("telegram.me/")
+            || (target_lower.contains('.') && !target_lower.contains(' '));
 
         let btn = if is_url {
-            let final_url = if target_lower.starts_with("http://")
+            let final_url = if is_username {
+                format!("https://t.me/{}", target.trim_start_matches('@'))
+            } else if target_lower.starts_with("http://")
                 || target_lower.starts_with("https://")
                 || target_lower.starts_with("tg://")
             {
@@ -149,15 +174,15 @@ pub fn build_note_inline_keyboard(
         } else {
             let note_target = target.trim_start_matches('#').to_ascii_lowercase();
             let full_cb = if orig_msg_id != 0 && chat_id != 0 {
-                format!("call_notes_sample {owner_uid} {note_target} {orig_msg_id} {chat_id}")
+                format!("{cb_prefix} {owner_uid} {note_target} {orig_msg_id} {chat_id}")
             } else {
-                format!("call_notes_sample {owner_uid} {note_target}")
+                format!("{cb_prefix} {owner_uid} {note_target}")
             };
             // Telegram Bot API hard limit for callback_data is 64 bytes
             let cb = if full_cb.len() <= 64 {
                 full_cb
             } else {
-                let compact = format!("call_notes_sample {owner_uid} {note_target}");
+                let compact = format!("{cb_prefix} {owner_uid} {note_target}");
                 if compact.len() <= 64 {
                     compact
                 } else {
@@ -467,13 +492,28 @@ pub async fn cmd_delete_all_notes(ctx: &CommandContext<'_>) {
 // ==================== FILTERS ====================
 
 pub async fn cmd_save_filter(ctx: &CommandContext<'_>) {
-    let Some(trigger) = ctx.cmd.args.first() else {
-        ctx.reply_html("Usage: <code>.filter &lt;kata&gt; &lt;balasan&gt;</code> atau balas ke pesan.")
-            .await;
+    let Some(raw_trigger) = ctx.cmd.args.first() else {
+        ctx.reply_html(
+            "Usage: <code>.filter &lt;kata&gt; &lt;balasan&gt;</code> atau balas ke pesan.\n\
+             Mendukung tombol <code>[Label](buttonurl:https://...)</code>. Untuk media/foto, atur di Bot PM → <code>/setting</code> → <b>Filter</b>.",
+        )
+        .await;
         return;
     };
-    let reply = if ctx.cmd.args.len() > 1 {
-        ctx.cmd.args[1..].join(" ")
+    let key = match sanitize_note_key(raw_trigger) {
+        Ok(k) => k,
+        Err(msg) => {
+            ctx.reply_html(format!("⚠️ {msg}")).await;
+            return;
+        }
+    };
+    let raw_reply = if ctx.cmd.args.len() > 1 {
+        let text = ctx.msg.text();
+        if let Some(idx) = text.find(raw_trigger.as_str()) {
+            text[idx + raw_trigger.len()..].trim().to_string()
+        } else {
+            ctx.cmd.args[1..].join(" ")
+        }
     } else if let Some(rep) = ctx.msg.get_reply().await.ok().flatten() {
         rep.text().to_string()
     } else {
@@ -481,13 +521,39 @@ pub async fn cmd_save_filter(ctx: &CommandContext<'_>) {
             .await;
         return;
     };
+    if raw_reply.trim().is_empty() {
+        ctx.reply_html("⚠️ Isi balasan filter tidak boleh kosong.").await;
+        return;
+    }
 
-    let key = trigger.to_ascii_lowercase();
-    match ctx.mgr.db().save_text_filter(ctx.user_id, &key, &reply).await {
+    let (body, buttons) = extract_note_buttons(&raw_reply);
+    let entry = NoteEntry {
+        content: if body.is_empty() && !buttons.is_empty() {
+            format!("🎯 {key}")
+        } else {
+            body
+        },
+        buttons,
+        media_type: None,
+        file_id: None,
+    };
+
+    match ctx.mgr.db().save_rich_filter(ctx.user_id, &key, &entry).await {
         Ok(_) => {
-            ctx.mgr.hot_cache().set_filter(ctx.user_id, key.clone(), reply);
-            ctx.reply_html(format!("✅ Filter <code>{}</code> disimpan!", escape_html(&key)))
-                .await
+            ctx.mgr
+                .hot_cache()
+                .set_rich_filter(ctx.user_id, key.clone(), entry.clone());
+            let btn_info = if entry.has_buttons() {
+                format!(" ({} tombol)", entry.buttons.len())
+            } else {
+                String::new()
+            };
+            ctx.reply_html(format!(
+                "✅ Filter <code>{}</code> disimpan! (<i>{}</i>{btn_info})",
+                escape_html(&key),
+                entry.type_label()
+            ))
+            .await
         }
         Err(e) => {
             ctx.reply_html(format!(
@@ -500,23 +566,29 @@ pub async fn cmd_save_filter(ctx: &CommandContext<'_>) {
 }
 
 pub async fn cmd_list_filters(ctx: &CommandContext<'_>) {
-    let map = ctx
+    let list = ctx
         .mgr
         .db()
-        .get_all_text_filters(ctx.user_id)
+        .list_rich_filters(ctx.user_id)
         .await
         .unwrap_or_default();
-    if map.is_empty() {
-        ctx.reply_html("ℹ️ Belum ada filter aktif.").await;
+    if list.is_empty() {
+        ctx.reply_html(
+            "ℹ️ Belum ada filter aktif.\nTambah via <code>.filter &lt;kata&gt; &lt;balasan&gt;</code> atau di Bot PM → <code>/setting</code> → <b>Filter</b>.",
+        )
+        .await;
         return;
     }
-    let body = map
-        .keys()
-        .map(|k| format!("• <code>{}</code>", escape_html(k)))
+    let body = list
+        .iter()
+        .map(|(k, n)| format!("• <code>{}</code> (<i>{}</i>)", escape_html(k), n.type_label()))
         .collect::<Vec<_>>()
         .join("\n");
-    ctx.reply_html(format!("<b>🎯 Daftar Filter ({}):</b>\n{body}", map.len()))
-        .await;
+    ctx.reply_html(format!(
+        "<b>🎯 Daftar Filter ({}):</b>\n{body}\n\nKelola filter media &amp; tombol di Bot PM → <code>/setting</code>",
+        list.len()
+    ))
+    .await;
 }
 
 pub async fn cmd_delete_filter(ctx: &CommandContext<'_>) {
@@ -531,15 +603,71 @@ pub async fn cmd_delete_filter(ctx: &CommandContext<'_>) {
         .await;
 }
 
-/// Passive incoming message filter matcher (O(1) RAM lookup — zero MongoDB hits!).
-pub async fn handle_incoming_filters(mgr: &ClientManager, owner_uid: i64, msg: &Message) {
+/// Passive incoming message filter matcher (O(1) RAM lookup — zero MongoDB hits; supports rich media & buttons!).
+pub async fn handle_incoming_filters(
+    mgr: &ClientManager,
+    client: &grammers_client::Client,
+    owner_uid: i64,
+    msg: &Message,
+) {
     let text = msg.text().trim();
     if text.is_empty() {
         return;
     }
     let lower = text.to_ascii_lowercase();
-    if let Some(reply_text) = mgr.hot_cache().match_filter(owner_uid, &lower) {
-        let _ = msg.reply(InputMessage::new().text(reply_text)).await;
+    let Some((trigger, entry)) = mgr.hot_cache().match_rich_filter(owner_uid, &lower) else {
+        return;
+    };
+
+    let (sender_id, sender_name, sender_uname) = match msg.sender() {
+        Some(Peer::User(u)) => (
+            u.id().bare_id_unchecked(),
+            u.full_name().replace('|', " "),
+            u.username().unwrap_or("-").replace('|', ""),
+        ),
+        _ => (
+            msg.sender_id().map(|p| p.bare_id_unchecked()).unwrap_or(owner_uid),
+            "User".to_string(),
+            "-".to_string(),
+        ),
+    };
+
+    if entry.has_buttons() || entry.has_media() {
+        if let Ok(Some(peer_ref)) = msg.peer_ref().await {
+            let chat_id = crate::plugins::peer_id_to_bot_api_id(peer_ref.id);
+            let inline_q = format!(
+                "filter_buttonsample {trigger}|{}|{chat_id}|{sender_id}|{sender_uname}|{sender_name}",
+                msg.id()
+            );
+            if crate::plugins::send_inline_to_peer_with_reply(
+                mgr,
+                client,
+                owner_uid,
+                peer_ref,
+                &inline_q,
+                Some(msg.id()),
+            )
+            .await
+            {
+                return;
+            }
+        }
+    }
+
+    let me_name = client
+        .get_me()
+        .await
+        .map(|m| m.full_name())
+        .unwrap_or_else(|_| "User".to_string());
+    let rendered = apply_note_placeholders(
+        &entry.content,
+        &me_name,
+        &sender_name,
+        &sender_uname,
+        sender_id,
+    );
+    if msg.reply(InputMessage::new().html(&rendered)).await.is_err() {
+        let _ = msg.reply(InputMessage::new().text(&rendered)).await;
     }
 }
 
@@ -651,6 +779,24 @@ mod tests {
         assert_eq!(btns.len(), 1);
         let kb = build_note_inline_keyboard(&btns, 1, 0, 0).unwrap();
         assert_eq!(kb["inline_keyboard"][0][0]["url"], "https://t.me/SmallUbot");
+    }
+
+    #[test]
+    fn supports_double_slash_username_domain_and_filter_cb_prefix() {
+        let raw = "Info\n\
+            [Admin](buttonurl://@smallubot:same) [Web](buttonurl:wa.me/628123456)\n\
+            [Promo](buttonurl://https://example.com:SAME) [Detail](buttonurl:#promo2)";
+        let (body, btns) = extract_note_buttons(raw);
+        assert_eq!(body, "Info");
+        assert_eq!(btns.len(), 4);
+
+        let kb = build_inline_keyboard_with_cb(&btns, 42, 0, 0, "call_filter_sample").unwrap();
+        let rows = kb["inline_keyboard"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][0]["url"], "https://t.me/smallubot");
+        assert_eq!(rows[0][1]["url"], "https://wa.me/628123456");
+        assert_eq!(rows[1][0]["url"], "https://example.com");
+        assert_eq!(rows[1][1]["callback_data"], "call_filter_sample 42 promo2");
     }
 
     #[test]

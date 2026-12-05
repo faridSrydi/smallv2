@@ -78,6 +78,7 @@ pub struct ClientManager {
     recent_inline_peers: Arc<DashMap<(i64, i64), (PeerRef, Instant)>>,
     tagall_tokens: Arc<DashMap<(i64, i64), CancellationToken>>,
     pm_warns: Arc<DashMap<(i64, i64), (u32, Instant)>>,
+    pm_warn_msg_ids: Arc<DashMap<(i64, i64), Vec<i32>>>,
     passive_cooldowns: Arc<DashMap<(i64, i64, &'static str), Instant>>,
     log_tx: broadcast::Sender<String>,
 }
@@ -116,6 +117,7 @@ impl ClientManager {
             recent_inline_peers: Arc::new(DashMap::new()),
             tagall_tokens: Arc::new(DashMap::new()),
             pm_warns: Arc::new(DashMap::new()),
+            pm_warn_msg_ids: Arc::new(DashMap::new()),
             passive_cooldowns: Arc::new(DashMap::new()),
             log_tx,
         }
@@ -407,6 +409,27 @@ impl ClientManager {
         self.pm_warns.remove(&(owner_uid, peer_uid));
     }
 
+    pub fn record_pm_warn_msg(&self, owner_uid: i64, peer_uid: i64, msg_id: i32) {
+        if msg_id <= 0 {
+            return;
+        }
+        let mut entry = self.pm_warn_msg_ids.entry((owner_uid, peer_uid)).or_default();
+        if !entry.contains(&msg_id) {
+            entry.push(msg_id);
+        }
+        if entry.len() > 20 {
+            let excess = entry.len() - 20;
+            entry.drain(0..excess);
+        }
+    }
+
+    pub fn take_pm_warn_msgs(&self, owner_uid: i64, peer_uid: i64) -> Vec<i32> {
+        self.pm_warn_msg_ids
+            .remove(&(owner_uid, peer_uid))
+            .map(|(_, v)| v)
+            .unwrap_or_default()
+    }
+
     pub fn emit_log(&self, line: String) {
         let _ = self.log_tx.send(line);
     }
@@ -671,7 +694,7 @@ impl ClientManager {
         autoreact::handle_incoming_autoreact(self, &client, owner_uid, &msg).await;
         social_games::handle_incoming_logger(self, &client, owner_uid, &msg).await;
         afk_pm::handle_incoming_afk_and_pm(self, &client, owner_uid, &msg).await;
-        notes_filters::handle_incoming_filters(self, owner_uid, &msg).await;
+        notes_filters::handle_incoming_filters(self, &client, owner_uid, &msg).await;
     }
 
     pub async fn hot_remove_client(&self, user_id: i64) {
@@ -682,6 +705,7 @@ impl ClientManager {
             self.hot_cache.remove_user(user_id);
             self.inline_bot_peers.remove(&user_id);
             self.recent_inline_peers.retain(|k, _| k.0 != user_id);
+            self.pm_warn_msg_ids.retain(|k, _| k.0 != user_id);
             self.guard.cancel_gcast(user_id);
             let tag_keys: Vec<(i64, i64)> = self
                 .tagall_tokens

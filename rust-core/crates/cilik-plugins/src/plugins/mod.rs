@@ -225,12 +225,27 @@ pub async fn send_inline_to_peer_with_reply(
     query: &str,
     reply_to_msg_id: Option<i32>,
 ) -> bool {
+    send_inline_to_peer_returning_id(mgr, client, owner_uid, dest, query, reply_to_msg_id)
+        .await
+        .is_some()
+}
+
+/// Send an inline bot query result and return `Some(sent_msg_id)` (or `Some(0)` if sent without message ID in Updates)
+/// so callers like PM Permit can track and delete previous warning messages on `.ok`.
+pub async fn send_inline_to_peer_returning_id(
+    mgr: &ClientManager,
+    client: &Client,
+    owner_uid: i64,
+    dest: PeerRef,
+    query: &str,
+    reply_to_msg_id: Option<i32>,
+) -> Option<i32> {
     use grammers_tl_types as tl;
     use rand::Rng;
 
     let clean = mgr.config().username_bot.trim().trim_start_matches('@');
     if clean.is_empty() {
-        return false;
+        return None;
     }
     let safe_query = truncate_utf8(query, 240);
 
@@ -238,10 +253,10 @@ pub async fn send_inline_to_peer_with_reply(
         cached
     } else {
         let Ok(Some(bot_peer)) = client.resolve_username(clean).await else {
-            return false;
+            return None;
         };
         let Ok(Some(resolved)) = bot_peer.to_ref().await else {
-            return false;
+            return None;
         };
         mgr.set_cached_inline_bot(owner_uid, resolved);
         resolved
@@ -263,13 +278,11 @@ pub async fn send_inline_to_peer_with_reply(
         Err(_) => {
             // Invalidate cached bot PeerRef once in case access_hash rotated
             mgr.clear_cached_inline_bot(owner_uid);
-            return false;
+            return None;
         }
     };
 
-    let Some(first) = bot_results.results.first() else {
-        return false;
-    };
+    let first = bot_results.results.first()?;
     let result_id = match first {
         tl::enums::BotInlineResult::Result(r) => r.id.clone(),
         tl::enums::BotInlineResult::BotInlineMediaResult(r) => r.id.clone(),
@@ -309,14 +322,48 @@ pub async fn send_inline_to_peer_with_reply(
         }
     };
 
-    if client.invoke(&build_req(reply_to_msg_id)).await.is_ok() {
-        return true;
+    let updates = match client.invoke(&build_req(reply_to_msg_id)).await {
+        Ok(u) => u,
+        Err(_) if reply_to_msg_id.is_some() => {
+            // Fallback without reply_to in case original message was deleted concurrently
+            client.invoke(&build_req(None)).await.ok()?
+        }
+        Err(_) => return None,
+    };
+
+    Some(extract_sent_msg_id_from_updates(&updates).unwrap_or(0))
+}
+
+fn extract_sent_msg_id_from_updates(updates: &grammers_tl_types::enums::Updates) -> Option<i32> {
+    use grammers_tl_types::enums::{Message as TlMsg, Update, Updates};
+    match updates {
+        Updates::UpdateShortSentMessage(u) => Some(u.id),
+        Updates::Updates(u) => u.updates.iter().find_map(|upd| match upd {
+            Update::MessageId(m) => Some(m.id),
+            Update::NewMessage(nm) => match &nm.message {
+                TlMsg::Message(m) => Some(m.id),
+                _ => None,
+            },
+            Update::NewChannelMessage(nm) => match &nm.message {
+                TlMsg::Message(m) => Some(m.id),
+                _ => None,
+            },
+            _ => None,
+        }),
+        Updates::Combined(u) => u.updates.iter().find_map(|upd| match upd {
+            Update::MessageId(m) => Some(m.id),
+            Update::NewMessage(nm) => match &nm.message {
+                TlMsg::Message(m) => Some(m.id),
+                _ => None,
+            },
+            Update::NewChannelMessage(nm) => match &nm.message {
+                TlMsg::Message(m) => Some(m.id),
+                _ => None,
+            },
+            _ => None,
+        }),
+        _ => None,
     }
-    if reply_to_msg_id.is_some() {
-        // Fallback without reply_to in case original message was deleted concurrently
-        return client.invoke(&build_req(None)).await.is_ok();
-    }
-    false
 }
 
 /// Convert `grammers` `PeerId` to Bot-API / Pyrogram-style signed chat ID (`-100...` for channels).

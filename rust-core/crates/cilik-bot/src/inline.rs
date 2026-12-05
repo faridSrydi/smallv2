@@ -295,25 +295,11 @@ impl BotManager {
                 })),
             )]
         } else if let Some(rest) = query.strip_prefix("pmpermit ") {
-            let parts: Vec<&str> = rest.split_whitespace().collect();
-            let owner_uid = parts.first().copied().unwrap_or("0");
-            let warns = parts.get(1).copied().unwrap_or("1");
-            vec![article_result(
-                "pmp_0",
-                "🛡️ PM Security",
-                &format!("Peringatan {warns}/5"),
-                &format!(
-                    "🛡️ <b>PM Security</b> (Peringatan <code>{warns}/5</code>)\n\n\
-                     Halo! Pemilik akun mengaktifkan perlindungan PM. Mohon tunggu persetujuan dan jangan spam."
-                ),
-                Some(json!({
-                    "inline_keyboard": [[
-                        {"text": "💬 Hubungi Pemilik", "url": format!("tg://user?id={owner_uid}")}
-                    ]]
-                })),
-            )]
+            self.build_inline_pmpermit_result(from_id, from_name, rest).await
         } else if let Some(rest) = query.strip_prefix("notes_buttonsample ") {
             self.build_inline_note_result(from_id, from_name, rest).await
+        } else if let Some(rest) = query.strip_prefix("filter_buttonsample ") {
+            self.build_inline_filter_result(from_id, from_name, rest).await
         } else if query.eq_ignore_ascii_case("setting_ubotmu") {
             let (html, markup) = self.build_settings_panel(from_id).await;
             vec![article_result(

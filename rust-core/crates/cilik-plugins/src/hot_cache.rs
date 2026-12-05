@@ -1,6 +1,6 @@
 use chrono::{NaiveDate, Utc};
 use chrono_tz::Asia::Jakarta;
-use cilik_db::{AfkState, AppDatabase};
+use cilik_db::{AfkState, AppDatabase, NoteEntry};
 use dashmap::DashMap;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -15,7 +15,7 @@ pub struct UserHotState {
     pub afk: Option<AfkState>,
     pub pmpermit_enabled: bool,
     pub pm_approved: HashSet<i64>,
-    pub filters: HashMap<String, String>,
+    pub filters: HashMap<String, NoteEntry>,
     pub autoreacts: HashMap<String, String>,
     pub anim_names: HashSet<String>,
     pub logs_enabled: bool,
@@ -57,7 +57,7 @@ impl ClientHotCache {
             db.get_sudo_users(user_id),
             db.get_afk(user_id),
             db.is_pmpermit_enabled(user_id),
-            db.get_all_text_filters(user_id),
+            db.get_all_rich_filters(user_id),
             db.get_all_autoreacts(user_id),
             db.get_all_animations(user_id),
             db.get_user_logs(user_id),
@@ -145,29 +145,51 @@ impl ClientHotCache {
     }
 
     pub fn match_filter(&self, owner_uid: i64, text_lower: &str) -> Option<String> {
+        self.match_rich_filter(owner_uid, text_lower)
+            .map(|(_, entry)| entry.content)
+    }
+
+    pub fn match_rich_filter(&self, owner_uid: i64, text_lower: &str) -> Option<(String, NoteEntry)> {
         let entry = self.users.get(&owner_uid)?;
         if entry.filters.is_empty() {
             return None;
         }
-        for (trigger, reply) in &entry.filters {
+        for (trigger, note) in &entry.filters {
             if text_lower == trigger || text_lower.split_whitespace().any(|w| w == trigger) {
-                return Some(reply.clone());
+                return Some((trigger.clone(), note.clone()));
             }
         }
         None
     }
 
     pub fn set_filter(&self, owner_uid: i64, trigger: String, reply: String) {
+        self.set_rich_filter(
+            owner_uid,
+            trigger,
+            NoteEntry {
+                content: reply,
+                ..Default::default()
+            },
+        );
+    }
+
+    pub fn set_rich_filter(&self, owner_uid: i64, trigger: String, entry: NoteEntry) {
         self.users
             .entry(owner_uid)
             .or_default()
             .filters
-            .insert(trigger, reply);
+            .insert(trigger.to_ascii_lowercase(), entry);
     }
 
     pub fn remove_filter(&self, owner_uid: i64, trigger: &str) {
         if let Some(mut s) = self.users.get_mut(&owner_uid) {
-            s.filters.remove(trigger);
+            s.filters.remove(&trigger.to_ascii_lowercase());
+        }
+    }
+
+    pub fn clear_filters(&self, owner_uid: i64) {
+        if let Some(mut s) = self.users.get_mut(&owner_uid) {
+            s.filters.clear();
         }
     }
 
