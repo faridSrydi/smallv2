@@ -1,7 +1,7 @@
 use crate::help_menu::{
     build_v1_admin_submenu, build_v1_anim_page, build_v1_custom_anim_help, build_v1_fun_submenu,
     build_v1_game_submenu, build_v1_help_page, build_v1_module_detail, build_v1_trans_submenu,
-    HELP_MODULES,
+    format_human_uptime, HELP_MODULES,
 };
 use crate::{BotManager, UnoLobby};
 use chrono::Utc;
@@ -259,6 +259,19 @@ impl BotManager {
 
                 let (html, markup) = self.build_start_menu(user_id, first_name).await;
                 let _ = self.send_html_with_markup(chat_id, &html, Some(markup)).await;
+            }
+
+            "owner" => {
+                if user_id != self.config.owner_id {
+                    let _ = self
+                        .send_html(chat_id, "⛔ Perintah ini khusus Owner.")
+                        .await;
+                    return;
+                }
+                let (html, markup) = self.build_owner_panel(chat_type == "private").await;
+                let _ = self
+                    .send_html_with_markup(chat_id, &html, Some(markup))
+                    .await;
             }
 
             "control" => {
@@ -1067,6 +1080,32 @@ impl BotManager {
             }
         }
 
+        // 4d. Owner Control Panel (`owner_panel_refresh` / `owner_panel_close`)
+        if data == "owner_panel_refresh" || data == "owner_panel_close" {
+            if actor_id != self.config.owner_id {
+                self.answer_callback(cb_id, "⛔ Khusus Owner.", true).await;
+                return;
+            }
+            if data == "owner_panel_close" {
+                self.answer_callback(cb_id, "", false).await;
+                if chat_id != 0 && msg_id != 0 {
+                    let _ = self
+                        .http
+                        .post(self.api_url("deleteMessage"))
+                        .json(&json!({ "chat_id": chat_id, "message_id": msg_id }))
+                        .send()
+                        .await;
+                }
+                return;
+            }
+            self.answer_callback(cb_id, "🔄 Memperbarui status server...", false)
+                .await;
+            let is_private = chat_id > 0;
+            let (html, markup) = self.build_owner_panel(is_private).await;
+            self.edit_target_html(&target, &html, Some(markup)).await;
+            return;
+        }
+
         // 4c. Inline YouTube Download buttons (`download_video <id>` / `download_audio <id>`)
         if let Some(vid) = data
             .strip_prefix("download_video ")
@@ -1746,6 +1785,111 @@ impl BotManager {
         (html, json!({ "inline_keyboard": rows }))
     }
 
+    async fn build_owner_panel(&self, is_private: bool) -> (String, Value) {
+        let stats = collect_owner_host_stats();
+        let online_clients = self.clients.active_count();
+        let all_ubots = self.db.get_userbots().await.unwrap_or_default();
+        let total_ubots = all_ubots.len();
+        let mut plan_small = 0usize;
+        let mut plan_pro = 0usize;
+        for u in &all_ubots {
+            let p = self
+                .db
+                .get_plan(u.user_id)
+                .await
+                .unwrap_or_else(|_| "small".to_string());
+            if p.to_ascii_lowercase().contains("pro") {
+                plan_pro += 1;
+            } else {
+                plan_small += 1;
+            }
+        }
+        let prem_count = self.db.get_prem().await.map(|v| v.len()).unwrap_or(0);
+        let revoked_count = self.db.get_revoked().await.map(|v| v.len()).unwrap_or(0);
+        let mongo_ok = self.db.ping_mongo().await;
+        let redis_ok = self.db.ping_redis().await;
+        let vc_health = self.clients.vc_client().health().await.ok();
+        let (vc_status, vc_calls, vc_engines) = match vc_health {
+            Some(h) if h.ok => ("Online ✅", h.active_calls, h.active_engines),
+            _ => ("Offline ❌", 0, 0),
+        };
+        let bot_uptime = format_human_uptime(self.clients.uptime_secs());
+        let host_uptime = if stats.host_uptime_secs > 0 {
+            format_human_uptime(stats.host_uptime_secs)
+        } else {
+            "-".to_string()
+        };
+        let base_url = self.active_webapp_url().await;
+        let webapp_url = format!("{base_url}/webapp");
+        let admin_url = format!("{base_url}/");
+        let safe_base = escape_html(&base_url);
+        let safe_os = escape_html(&stats.os_name);
+
+        let swap_line = if stats.swap_total_gb > 0.01 {
+            format!(
+                "• <b>Swap:</b> <code>{:.2} / {:.2} GB</code>\n",
+                stats.swap_used_gb, stats.swap_total_gb
+            )
+        } else {
+            "• <b>Swap:</b> <code>Tidak aktif</code>\n".to_string()
+        };
+
+        let html = format!(
+            "👑 <b>Owner Control Panel</b>\n\n\
+             <b>👥 Client &amp; Pengguna</b>\n\
+             • <b>Client Online:</b> <code>{online_clients} / {total_ubots}</code>\n\
+             • <b>Paket Small / Pro:</b> <code>{plan_small}</code> / <code>{plan_pro}</code>\n\
+             • <b>Akses Prem:</b> <code>{prem_count}</code> | <b>Revoked:</b> <code>{revoked_count}</code>\n\
+             • <b>Voice Chat Aktif:</b> <code>{vc_calls}</code> call (<code>{vc_engines}</code> engine)\n\n\
+             <b>🖥️ Resource Server</b>\n\
+             • <b>OS:</b> <code>{safe_os}</code> (<code>{} vCPU</code>)\n\
+             • <b>CPU Load:</b> <code>{:.1}%</code> (<code>{}</code>)\n\
+             • <b>RAM VPS:</b> <code>{:.2} / {:.2} GB</code> (<code>{:.1}%</code>)\n\
+             • <b>RAM Proses Bot:</b> <code>{:.1} MB</code>\n\
+             {swap_line}\
+             • <b>Disk (/):</b> <code>{:.2} / {:.2} GB</code> (<code>{:.1}%</code> | Sisa: <code>{:.2} GB</code>)\n\n\
+             <b>🔌 Layanan &amp; Uptime</b>\n\
+             • <b>MongoDB:</b> <code>{}</code> | <b>Redis:</b> <code>{}</code>\n\
+             • <b>VC Sidecar:</b> <code>{vc_status}</code>\n\
+             • <b>Uptime Bot:</b> <code>{bot_uptime}</code>\n\
+             • <b>Uptime VPS:</b> <code>{host_uptime}</code>\n\n\
+             <b>🌐 Portal &amp; Web App</b>\n\
+             • <b>Admin Portal:</b> <code>{safe_base}/</code>\n\
+             • <b>Web App:</b> <code>{safe_base}/webapp</code>",
+            stats.cpu_cores,
+            stats.cpu_pct,
+            escape_html(&stats.load_avg),
+            stats.ram_used_gb,
+            stats.ram_total_gb,
+            stats.ram_pct,
+            stats.proc_rss_mb,
+            stats.disk_used_gb,
+            stats.disk_total_gb,
+            stats.disk_pct,
+            stats.disk_avail_gb,
+            if mongo_ok { "Online ✅" } else { "Offline ❌" },
+            if redis_ok { "Online ✅" } else { "Offline ❌" },
+        );
+
+        let webapp_btn = if is_private && webapp_url.starts_with("https://") {
+            json!({"text": "🌐 Web App", "web_app": {"url": webapp_url}})
+        } else {
+            json!({"text": "🌐 Web App", "url": webapp_url})
+        };
+        let admin_btn = json!({"text": "🛠️ Admin Portal", "url": admin_url});
+
+        let mut rows: Vec<Vec<Value>> = Vec::new();
+        if base_url.starts_with("http://") || base_url.starts_with("https://") {
+            rows.push(vec![webapp_btn, admin_btn]);
+        }
+        rows.push(vec![
+            json!({"text": "🔄 Refresh", "callback_data": "owner_panel_refresh"}),
+            json!({"text": "❌ Close", "callback_data": "owner_panel_close"}),
+        ]);
+
+        (html, json!({ "inline_keyboard": rows }))
+    }
+
     async fn get_user_prefixes_live(&self, user_id: i64) -> Vec<String> {
         if self.clients.is_online(user_id) {
             self.clients.get_prefixes(user_id)
@@ -1805,6 +1949,124 @@ impl BotManager {
             .await?;
         Ok(())
     }
+}
+
+#[derive(Debug, Default)]
+struct OwnerHostStats {
+    os_name: String,
+    cpu_cores: usize,
+    cpu_pct: f64,
+    load_avg: String,
+    ram_total_gb: f64,
+    ram_used_gb: f64,
+    ram_pct: f64,
+    swap_total_gb: f64,
+    swap_used_gb: f64,
+    proc_rss_mb: f64,
+    disk_total_gb: f64,
+    disk_used_gb: f64,
+    disk_avail_gb: f64,
+    disk_pct: f64,
+    host_uptime_secs: u64,
+}
+
+fn collect_owner_host_stats() -> OwnerHostStats {
+    let cpu_cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    let mut s = OwnerHostStats {
+        os_name: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        cpu_cores,
+        load_avg: "-".to_string(),
+        ..Default::default()
+    };
+
+    if let Ok(os_rel) = std::fs::read_to_string("/etc/os-release") {
+        for line in os_rel.lines() {
+            if let Some(pretty) = line.strip_prefix("PRETTY_NAME=") {
+                s.os_name = pretty.trim_matches('"').to_string();
+                break;
+            }
+        }
+    }
+
+    if let Ok(loadavg) = std::fs::read_to_string("/proc/loadavg") {
+        let cols: Vec<&str> = loadavg.split_whitespace().collect();
+        if cols.len() >= 3 {
+            s.load_avg = format!("{} / {} / {}", cols[0], cols[1], cols[2]);
+            let load1 = cols[0].parse::<f64>().unwrap_or(0.0);
+            s.cpu_pct = ((load1 / (cpu_cores as f64).max(1.0)) * 100.0).clamp(0.0, 100.0);
+        }
+    }
+
+    if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") {
+        let mut mem_total_kb = 0.0f64;
+        let mut mem_avail_kb = 0.0f64;
+        let mut swap_total_kb = 0.0f64;
+        let mut swap_free_kb = 0.0f64;
+        for line in meminfo.lines() {
+            let mut parts = line.split_whitespace();
+            let key = parts.next().unwrap_or("");
+            let val = parts.next().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+            match key {
+                "MemTotal:" => mem_total_kb = val,
+                "MemAvailable:" => mem_avail_kb = val,
+                "SwapTotal:" => swap_total_kb = val,
+                "SwapFree:" => swap_free_kb = val,
+                _ => {}
+            }
+        }
+        if mem_total_kb > 0.0 {
+            let used_kb = (mem_total_kb - mem_avail_kb).max(0.0);
+            s.ram_total_gb = mem_total_kb / (1024.0 * 1024.0);
+            s.ram_used_gb = used_kb / (1024.0 * 1024.0);
+            s.ram_pct = (used_kb / mem_total_kb) * 100.0;
+        }
+        if swap_total_kb > 0.0 {
+            let sw_used = (swap_total_kb - swap_free_kb).max(0.0);
+            s.swap_total_gb = swap_total_kb / (1024.0 * 1024.0);
+            s.swap_used_gb = sw_used / (1024.0 * 1024.0);
+        }
+    }
+
+    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("VmRSS:") {
+                if let Some(kb) = rest.split_whitespace().next().and_then(|v| v.parse::<f64>().ok()) {
+                    s.proc_rss_mb = kb / 1024.0;
+                }
+                break;
+            }
+        }
+    }
+
+    if let Ok(up) = std::fs::read_to_string("/proc/uptime") {
+        if let Some(secs) = up.split_whitespace().next().and_then(|v| v.parse::<f64>().ok()) {
+            s.host_uptime_secs = secs.max(0.0) as u64;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    if let Ok(out) = std::process::Command::new("df").args(["-k", "/"]).output() {
+        if out.status.success() {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            if let Some(line) = stdout.lines().nth(1) {
+                let cols: Vec<&str> = line.split_whitespace().collect();
+                if cols.len() >= 5 {
+                    let tot_kb = cols[1].parse::<f64>().unwrap_or(0.0);
+                    let used_kb = cols[2].parse::<f64>().unwrap_or(0.0);
+                    let avail_kb = cols[3].parse::<f64>().unwrap_or(0.0);
+                    let pct = cols[4].trim_end_matches('%').parse::<f64>().unwrap_or(0.0);
+                    s.disk_total_gb = tot_kb / (1024.0 * 1024.0);
+                    s.disk_used_gb = used_kb / (1024.0 * 1024.0);
+                    s.disk_avail_gb = avail_kb / (1024.0 * 1024.0);
+                    s.disk_pct = pct;
+                }
+            }
+        }
+    }
+
+    s
 }
 
 pub fn evaluate_suit_winner(m1: &str, m2: &str) -> &'static str {
