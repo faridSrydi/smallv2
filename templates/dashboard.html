@@ -872,6 +872,30 @@
                 </div>
             </div>
 
+            <!-- Pending Account Transfers (Keban / Ganti Akun) -->
+            <div id="pendingTrfCard" class="card-panel mb-3 d-none" style="border:1.5px solid #2563eb;background:linear-gradient(135deg,#eff6ff,#f0f9ff);">
+                <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                    <h6 class="mb-0 text-primary"><i class="bi bi-person-fill-gear me-1"></i> Pengajuan Pindah Akun / Keban (<span id="pendingTrfCount">0</span>)</h6>
+                    <button class="btn btn-sm btn-outline-blue" onclick="loadPendingTransfers()"><i class="bi bi-arrow-clockwise"></i></button>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-sm table-hover align-middle mb-0">
+                        <thead>
+                            <tr>
+                                <th>ID</th>
+                                <th>Pengaju</th>
+                                <th>Akun Lama</th>
+                                <th>Status Lama</th>
+                                <th>Akun Baru</th>
+                                <th>Plan &amp; Sisa</th>
+                                <th class="text-end">Konfirmasi</th>
+                            </tr>
+                        </thead>
+                        <tbody id="pendingTrfTbody"></tbody>
+                    </table>
+                </div>
+            </div>
+
             <!-- Sub-navigation inside Penjualan Seller -->
             <div class="card-panel">
                 <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
@@ -1596,7 +1620,7 @@
         toggleSidebar(false);
 
         if (tab === 'analytics' && cachedStats) renderAllAnalyticsCharts(cachedStats);
-        if (tab === 'sales-sellers') { loadSalesOverview(); loadSellersList(1); loadSettlementsList(); loadPendingAdjustments(); }
+        if (tab === 'sales-sellers') { loadSalesOverview(); loadSellersList(1); loadSettlementsList(); loadPendingAdjustments(); loadPendingTransfers(); }
         if (tab === 'sales-monthly') loadMonthlySales();
         if (tab === 'sales-prices') loadPlanPrices();
         if (tab === 'clients') loadClients();
@@ -1958,6 +1982,7 @@
                         <button class="btn btn-outline-warning" title="Stop" onclick="clientAction(${c.user_id}, 'stop')"><i class="bi bi-stop-fill"></i></button>
                         <button class="btn btn-outline-info" title="Ubah ke ${nextPlan.toUpperCase()}" onclick="switchPlan(${c.user_id}, '${nextPlan}')"><i class="bi bi-arrow-left-right"></i></button>
                         <button class="btn btn-outline-secondary" title="Atur Expiry" onclick="openExpiryModal(${c.user_id}, '${c.expiry || ''}')"><i class="bi bi-calendar-event"></i></button>
+                        <button class="btn btn-outline-primary" title="Pindah Akun (Ganti Akun / Keban)" onclick="promptClientTransfer(${c.user_id})"><i class="bi bi-person-fill-up"></i></button>
                         <button class="btn btn-outline-success" title="Kirim DM" onclick="openDmModal(${c.user_id})"><i class="bi bi-chat-dots"></i></button>
                         <button class="btn btn-outline-danger" title="Hapus Permanen" onclick="clientAction(${c.user_id}, 'delete')"><i class="bi bi-trash"></i></button>
                     </div>
@@ -1974,6 +1999,19 @@
 
     async function switchPlan(uid, plan) {
         const r = await postForm('/api/clients/plan', { user_id: uid, plan });
+        if (r) { showToast(r.message, r.success); loadClients(); loadStats(); }
+    }
+
+    async function promptClientTransfer(oldUid) {
+        const val = prompt(`Pindahkan sisa masa aktif & settingan dari User ID ${oldUid} ke akun baru (tanpa bonus & Rp0 tagihan).\n\nMasukkan User ID Telegram akun baru:`);
+        if (val === null) return;
+        const newUid = parseInt(val.trim(), 10);
+        if (isNaN(newUid) || newUid <= 0 || newUid === oldUid) {
+            showToast('User ID baru tidak valid atau sama dengan akun lama!', false);
+            return;
+        }
+        if (!confirm(`Yakin pindahkan sisa masa aktif ${oldUid} → ${newUid}?\nAkun lama ${oldUid} akan langsung dicabut & dihentikan.`)) return;
+        const r = await postForm('/api/clients/transfer', { old_user_id: oldUid, new_user_id: newUid });
         if (r) { showToast(r.message, r.success); loadClients(); loadStats(); }
     }
 
@@ -2398,7 +2436,7 @@
         if (document.getElementById('tab-clients').classList.contains('active')) loadClients();
         if (document.getElementById('tab-prem').classList.contains('active')) loadPrem();
         if (document.getElementById('tab-suggestions').classList.contains('active')) loadSuggestions();
-        if (document.getElementById('tab-sales-sellers').classList.contains('active')) { loadSalesOverview(); loadSellersList(sellersPage); loadSettlementsList(); loadPendingAdjustments(); }
+        if (document.getElementById('tab-sales-sellers').classList.contains('active')) { loadSalesOverview(); loadSellersList(sellersPage); loadSettlementsList(); loadPendingAdjustments(); loadPendingTransfers(); }
         if (document.getElementById('tab-sales-monthly').classList.contains('active')) loadMonthlySales();
         if (document.getElementById('tab-sales-prices').classList.contains('active')) loadPlanPrices();
     }
@@ -2730,6 +2768,61 @@
             loadSellersList(sellersPage);
             loadSalesOverview();
             if (currentSellerDetailId) reloadSellerDetail();
+        }
+    }
+
+    function fmtRemainingSecs(sec) {
+        sec = Math.max(0, Number(sec || 0));
+        const d = Math.floor(sec / 86400);
+        const h = Math.floor((sec % 86400) / 3600);
+        const m = Math.floor((sec % 3600) / 60);
+        if (d > 0 && h > 0) return `${d} hari ${h} jam`;
+        if (d > 0) return `${d} hari`;
+        if (h > 0) return `${h} jam ${m} mnt`;
+        return `${Math.max(1, m)} mnt`;
+    }
+
+    async function loadPendingTransfers() {
+        try {
+            const res = await fetch('/api/sales/transfers?status=Pending');
+            const data = await res.json();
+            const list = data.transfers || [];
+            const card = document.getElementById('pendingTrfCard');
+            document.getElementById('pendingTrfCount').textContent = list.length;
+            if (!list.length) { card.classList.add('d-none'); return; }
+            card.classList.remove('d-none');
+            document.getElementById('pendingTrfTbody').innerHTML = list.map(t => {
+                const newDisp = t.new_username ? `@${escapeHtml(t.new_username)} (${t.new_user_id})` : String(t.new_user_id);
+                const isOnlineWarn = String(t.old_status_note || '').includes('Online');
+                return `<tr>
+                    <td class="font-monospace fw-bold text-primary">${escapeHtml(t.transfer_id)}</td>
+                    <td><b>${escapeHtml(t.requester_name)}</b>${t.seller_id ? ` <span class="text-muted small">(${escapeHtml(t.seller_id)})</span>` : ''}</td>
+                    <td class="font-monospace">${t.old_user_id}</td>
+                    <td><span class="status-pill ${isOnlineWarn ? 'pill-offline' : 'pill-online'}">${escapeHtml(t.old_status_note)}</span></td>
+                    <td class="font-monospace">${newDisp}</td>
+                    <td><span class="status-pill ${t.plan === 'smallpro' ? 'pill-blue' : 'pill-sky'}">${escapeHtml(String(t.plan || '').toUpperCase())}</span> <b class="small">${fmtRemainingSecs(t.remaining_secs)}</b></td>
+                    <td class="text-end">
+                        <div class="btn-group btn-group-sm">
+                            <button class="btn btn-success" onclick="handleTransferAction('${escapeHtml(t.transfer_id)}','approve')"><i class="bi bi-check-lg me-1"></i> Setujui Pindah</button>
+                            <button class="btn btn-outline-danger" onclick="handleTransferAction('${escapeHtml(t.transfer_id)}','reject')"><i class="bi bi-x-lg"></i> Tolak</button>
+                        </div>
+                    </td>
+                </tr>`;
+            }).join('');
+        } catch (e) { console.error(e); }
+    }
+
+    async function handleTransferAction(trfId, action) {
+        const msg = action === 'approve'
+            ? `Setujui pindah akun ${trfId}? Akun lama akan dicabut & sisa masa aktif + settingan dipindahkan ke akun baru (tagihan seller Rp0).`
+            : `Tolak pengajuan pindah akun ${trfId}?`;
+        if (!confirm(msg)) return;
+        const r = await postForm('/api/sales/transfers/action', { transfer_id: trfId, action });
+        if (r) {
+            showToast(r.message, r.success);
+            loadPendingTransfers();
+            loadClients();
+            loadStats();
         }
     }
 

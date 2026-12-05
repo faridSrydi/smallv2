@@ -307,6 +307,92 @@ impl BotManager {
         Ok((tx, delta_months, final_exp))
     }
 
+    /// Transfer exact remaining subscription time (NO bonus days), plan, and user settings
+    /// from an old/banned account (`old_uid`) to a new account (`new_uid`).
+    /// Revokes & expires `old_uid` so double usage is impossible, and creates NO new sales transaction (Rp0).
+    pub async fn execute_account_transfer(
+        &self,
+        old_uid: i64,
+        new_uid: i64,
+    ) -> Result<(String, i64, chrono::DateTime<Utc>)> {
+        if old_uid == new_uid {
+            anyhow::bail!("User ID lama dan User ID baru tidak boleh sama.");
+        }
+        let now_utc = Utc::now();
+        let old_exp = self
+            .db
+            .get_date_end(old_uid)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("User lama {old_uid} tidak memiliki data masa aktif."))?;
+        let remaining = old_exp - now_utc;
+        if remaining.num_seconds() <= 0 {
+            anyhow::bail!("Masa aktif user lama {old_uid} sudah habis / expired.");
+        }
+
+        let old_plan = self
+            .db
+            .get_plan(old_uid)
+            .await
+            .unwrap_or_else(|_| "small".to_string());
+        let norm_plan = if old_plan.eq_ignore_ascii_case("smallpro") {
+            "smallpro".to_string()
+        } else {
+            "small".to_string()
+        };
+
+        let new_base = self
+            .db
+            .get_date_end(new_uid)
+            .await
+            .ok()
+            .flatten()
+            .filter(|dt| *dt > now_utc)
+            .unwrap_or(now_utc);
+        let new_expiry = new_base + remaining;
+
+        // 1. Activate new account with exact remaining duration & same plan
+        self.db.set_plan(new_uid, &norm_plan).await?;
+        self.clients.hot_cache().set_plan(new_uid, norm_plan.clone());
+        self.db.add_prem(new_uid).await?;
+        let _ = self.db.remove_revoked(new_uid).await;
+        self.db.set_date_end(new_uid, new_expiry).await?;
+        self.clients.set_expiry_cache(new_uid, Some(new_expiry));
+        let _ = self.db.copy_user_settings(old_uid, new_uid).await;
+
+        // 2. Cleanly disable & lock old account so it cannot be used concurrently
+        if !self.config.is_admin(old_uid) {
+            let _ = self.db.remove_prem(old_uid).await;
+            let _ = self.db.set_date_end(old_uid, now_utc).await;
+            self.expire_and_unload_user(old_uid, Some(now_utc)).await;
+        }
+
+        // 3. Notify new account via Bot PM
+        let rem_str = cilik_db::format_remaining_duration(remaining.num_seconds());
+        let exp_wib = new_expiry
+            .with_timezone(&Jakarta)
+            .format("%d-%m-%Y %H:%M WIB")
+            .to_string();
+        let bot_uname = self.config.username_bot.trim().trim_start_matches('@');
+        let bot_tag = if bot_uname.is_empty() {
+            "smallubot"
+        } else {
+            bot_uname
+        };
+        let welcome_html = format!(
+            "🔄 <b>Pindah Akun Berhasil!</b>\n\n\
+             Sisa masa aktif dari akun lama (<code>{old_uid}</code>) telah dipindahkan ke akun Anda:\n\
+             • <b>Plan:</b> <b>{}</b>\n\
+             • <b>Sisa Masa Aktif:</b> <code>{rem_str}</code>\n\
+             • <b>Expired:</b> <code>{exp_wib}</code>\n\
+             • <b>Settingan Lama:</b> <i>Disalin otomatis (prefix, notes, filter, blacklist)</i>\n\n\
+             Silakan ketik <code>/buatbot</code> di @{bot_tag} untuk memasang userbot Anda.",
+            if norm_plan == "smallpro" { "Small Pro" } else { "Small" },
+        );
+        let _ = self.send_html(new_uid, &welcome_html).await;
+
+        Ok((norm_plan, remaining.num_seconds(), new_expiry))
+    }
+
     /// Spawn all control-plane background loops (expiry cleanup, revoke notifier, 04:30 WIB reminders).
     pub fn spawn_background_loops(&self, cancel: CancellationToken) {
         // 1. Revoked session notifier (every 30s)

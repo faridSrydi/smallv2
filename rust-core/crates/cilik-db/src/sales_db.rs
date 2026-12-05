@@ -98,6 +98,26 @@ pub struct SellerAdjustment {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccountTransferRequest {
+    pub transfer_id: String, // "TRF-0001"
+    pub requester_id: i64,
+    pub requester_name: String,
+    pub seller_id: String,
+    pub old_user_id: i64,
+    pub new_user_id: i64,
+    pub new_username: String,
+    pub plan: String,
+    pub remaining_secs: i64,
+    pub old_status_note: String,
+    pub status: String, // "Pending" | "Approved" | "Rejected"
+    pub requested_at: String,
+    pub resolved_at: String,
+    pub created_ts: i64,
+    pub origin_chat_id: i64,
+    pub origin_message_id: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SellerSettlement {
     pub settlement_id: String,
     pub seller_id: String,
@@ -317,6 +337,25 @@ pub fn format_period_range(start: &str, end: &str) -> String {
     format!("{} – {}", format_wib_date_short(s), format_wib_date_short(e))
 }
 
+/// Format remaining seconds nicely in Indonesian (`"18 hari 5 jam"`, `"12 jam 30 menit"`, etc.).
+pub fn format_remaining_duration(secs: i64) -> String {
+    let s = secs.max(0);
+    let days = s / 86_400;
+    let hours = (s % 86_400) / 3_600;
+    let mins = (s % 3_600) / 60;
+    if days > 0 && hours > 0 {
+        format!("{days} hari {hours} jam")
+    } else if days > 0 {
+        format!("{days} hari")
+    } else if hours > 0 && mins > 0 {
+        format!("{hours} jam {mins} menit")
+    } else if hours > 0 {
+        format!("{hours} jam")
+    } else {
+        format!("{} menit", mins.max(1))
+    }
+}
+
 /// Pure check for whether a transaction qualifies for instant Auto-Undo by the seller
 /// without Owner approval: within 10 minutes, Unpaid, new buyer (not renewal), and buyer has not created a userbot yet.
 pub fn is_auto_undo_eligible(
@@ -447,6 +486,27 @@ fn doc_adjustment(d: &Document) -> SellerAdjustment {
     }
 }
 
+fn doc_transfer(d: &Document) -> AccountTransferRequest {
+    AccountTransferRequest {
+        transfer_id: d.get_str("transfer_id").unwrap_or("").to_string(),
+        requester_id: doc_i64(d, "requester_id"),
+        requester_name: d.get_str("requester_name").unwrap_or("").to_string(),
+        seller_id: d.get_str("seller_id").unwrap_or("").to_string(),
+        old_user_id: doc_i64(d, "old_user_id"),
+        new_user_id: doc_i64(d, "new_user_id"),
+        new_username: d.get_str("new_username").unwrap_or("").to_string(),
+        plan: d.get_str("plan").unwrap_or("small").to_string(),
+        remaining_secs: doc_i64(d, "remaining_secs"),
+        old_status_note: d.get_str("old_status_note").unwrap_or("").to_string(),
+        status: d.get_str("status").unwrap_or("Pending").to_string(),
+        requested_at: d.get_str("requested_at").unwrap_or("").to_string(),
+        resolved_at: d.get_str("resolved_at").unwrap_or("").to_string(),
+        created_ts: doc_i64(d, "created_ts"),
+        origin_chat_id: doc_i64(d, "origin_chat_id"),
+        origin_message_id: doc_i64(d, "origin_message_id"),
+    }
+}
+
 fn doc_settlement(d: &Document) -> SellerSettlement {
     let tx_ids = d
         .get_array("tx_ids")
@@ -510,6 +570,9 @@ impl AppDatabase {
     }
     fn seller_adjustments_coll(&self) -> Collection<Document> {
         self.db_bot().collection("seller_adjustments")
+    }
+    fn account_transfers_coll(&self) -> Collection<Document> {
+        self.db_bot().collection("account_transfers")
     }
     fn sales_counters_coll(&self) -> Collection<Document> {
         self.db_bot().collection("sales_counters")
@@ -637,7 +700,7 @@ impl AppDatabase {
             .create_index(
                 IndexModel::builder()
                     .keys(doc! { "adjustment_id": 1 })
-                    .options(unique_opts)
+                    .options(unique_opts.clone())
                     .build(),
             )
             .await;
@@ -651,6 +714,32 @@ impl AppDatabase {
             .await;
         let _ = self
             .seller_adjustments_coll()
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! { "status": 1, "created_ts": -1 })
+                    .build(),
+            )
+            .await;
+
+        let _ = self
+            .account_transfers_coll()
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! { "transfer_id": 1 })
+                    .options(unique_opts)
+                    .build(),
+            )
+            .await;
+        let _ = self
+            .account_transfers_coll()
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! { "old_user_id": 1, "status": 1 })
+                    .build(),
+            )
+            .await;
+        let _ = self
+            .account_transfers_coll()
             .create_index(
                 IndexModel::builder()
                     .keys(doc! { "status": 1, "created_ts": -1 })
@@ -1689,6 +1778,158 @@ impl AppDatabase {
         let mut out = Vec::new();
         while let Some(d) = cursor.try_next().await? {
             out.push(doc_adjustment(&d));
+        }
+        Ok(out)
+    }
+
+    // ==================== ACCOUNT TRANSFERS (BANNED / SWITCH ACCOUNT) ====================
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_account_transfer_request(
+        &self,
+        requester_id: i64,
+        requester_name: &str,
+        seller_id: &str,
+        old_user_id: i64,
+        new_user_id: i64,
+        new_username: &str,
+        plan: &str,
+        remaining_secs: i64,
+        old_status_note: &str,
+        initial_status: &str,
+        origin_chat_id: i64,
+        origin_message_id: i64,
+    ) -> Result<AccountTransferRequest> {
+        if old_user_id == new_user_id {
+            anyhow::bail!("User ID lama dan User ID baru tidak boleh sama.");
+        }
+        if remaining_secs <= 0 {
+            anyhow::bail!("Akun lama tidak memiliki sisa masa aktif untuk dipindahkan.");
+        }
+        if initial_status == "Pending"
+            && self
+                .account_transfers_coll()
+                .find_one(doc! { "old_user_id": old_user_id, "status": "Pending" })
+                .await?
+                .is_some()
+        {
+            anyhow::bail!("Sudah ada pengajuan pindah akun yang menunggu konfirmasi Owner untuk User ID {old_user_id}.");
+        }
+
+        let seq = self.next_sequence("transfer_id").await?;
+        let transfer_id = format!("TRF-{seq:04}");
+        let now_utc = Utc::now();
+        let now_str = now_utc
+            .with_timezone(&Jakarta)
+            .format("%Y-%m-%d %H:%M:%S WIB")
+            .to_string();
+        let resolved_at = if initial_status == "Pending" {
+            String::new()
+        } else {
+            now_str.clone()
+        };
+
+        let trf = AccountTransferRequest {
+            transfer_id,
+            requester_id,
+            requester_name: requester_name.trim().to_string(),
+            seller_id: seller_id.trim().to_string(),
+            old_user_id,
+            new_user_id,
+            new_username: new_username.trim().trim_start_matches('@').to_string(),
+            plan: plan.to_ascii_lowercase(),
+            remaining_secs,
+            old_status_note: old_status_note.to_string(),
+            status: initial_status.to_string(),
+            requested_at: now_str,
+            resolved_at,
+            created_ts: now_utc.timestamp(),
+            origin_chat_id,
+            origin_message_id,
+        };
+
+        self.account_transfers_coll()
+            .insert_one(doc! {
+                "transfer_id": &trf.transfer_id,
+                "requester_id": trf.requester_id,
+                "requester_name": &trf.requester_name,
+                "seller_id": &trf.seller_id,
+                "old_user_id": trf.old_user_id,
+                "new_user_id": trf.new_user_id,
+                "new_username": &trf.new_username,
+                "plan": &trf.plan,
+                "remaining_secs": trf.remaining_secs,
+                "old_status_note": &trf.old_status_note,
+                "status": &trf.status,
+                "requested_at": &trf.requested_at,
+                "resolved_at": &trf.resolved_at,
+                "created_ts": trf.created_ts,
+                "origin_chat_id": trf.origin_chat_id,
+                "origin_message_id": trf.origin_message_id,
+            })
+            .await?;
+
+        Ok(trf)
+    }
+
+    pub async fn get_account_transfer_by_id(
+        &self,
+        transfer_id: &str,
+    ) -> Result<Option<AccountTransferRequest>> {
+        let found = self
+            .account_transfers_coll()
+            .find_one(doc! { "transfer_id": transfer_id })
+            .await?;
+        Ok(found.map(|d| doc_transfer(&d)))
+    }
+
+    pub async fn resolve_account_transfer_status(
+        &self,
+        transfer_id: &str,
+        new_status: &str,
+    ) -> Result<AccountTransferRequest> {
+        let Some(mut trf) = self.get_account_transfer_by_id(transfer_id).await? else {
+            anyhow::bail!("Pengajuan pindah akun tidak ditemukan.");
+        };
+        if trf.status != "Pending" {
+            anyhow::bail!("Pengajuan {} sudah berstatus {}.", trf.transfer_id, trf.status);
+        }
+        let resolved_at = Utc::now()
+            .with_timezone(&Jakarta)
+            .format("%Y-%m-%d %H:%M:%S WIB")
+            .to_string();
+        self.account_transfers_coll()
+            .update_one(
+                doc! { "transfer_id": transfer_id },
+                doc! { "$set": { "status": new_status, "resolved_at": &resolved_at } },
+            )
+            .await?;
+        trf.status = new_status.to_string();
+        trf.resolved_at = resolved_at;
+        Ok(trf)
+    }
+
+    pub async fn list_account_transfers(
+        &self,
+        status: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<AccountTransferRequest>> {
+        let mut filter = doc! {};
+        if let Some(st) = status.filter(|s| !s.trim().is_empty() && *s != "all") {
+            filter.insert("status", st.trim());
+        }
+        let opts = FindOptions::builder()
+            .sort(doc! { "created_ts": -1 })
+            .limit(limit.clamp(1, 200))
+            .build();
+        let mut cursor = self
+            .account_transfers_coll()
+            .find(filter)
+            .with_options(opts)
+            .await?;
+        let mut out = Vec::new();
+        while let Some(d) = cursor.try_next().await? {
+            out.push(doc_transfer(&d));
         }
         Ok(out)
     }

@@ -687,6 +687,166 @@ pub async fn api_sales_adjustment_action(
 }
 
 #[derive(Deserialize)]
+pub struct TransfersQuery {
+    pub status: Option<String>,
+}
+
+pub async fn api_sales_transfers(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Query(q): Query<TransfersQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_admin_sales(&st, &headers)?;
+    match st.db.list_account_transfers(q.status.as_deref(), 100).await {
+        Ok(items) => Ok(Json(json!({ "success": true, "transfers": items }))),
+        Err(e) => Ok(Json(json!({ "success": false, "message": e.to_string() }))),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct TransferActionForm {
+    pub transfer_id: String,
+    pub action: String, // "approve" | "reject"
+}
+
+pub async fn api_sales_transfer_action(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Form(form): Form<TransferActionForm>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_admin_sales(&st, &headers)?;
+    let approve = form.action.eq_ignore_ascii_case("approve");
+    let Some(trf_cur) = st
+        .db
+        .get_account_transfer_by_id(&form.transfer_id)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return Ok(Json(json!({ "success": false, "message": "Data pengajuan pindah akun tidak ditemukan." })));
+    };
+    if trf_cur.status != "Pending" {
+        return Ok(Json(json!({
+            "success": false,
+            "message": format!("Pengajuan {} sudah berstatus {}.", trf_cur.transfer_id, trf_cur.status)
+        })));
+    }
+    if approve {
+        match st
+            .bot
+            .execute_account_transfer(trf_cur.old_user_id, trf_cur.new_user_id)
+            .await
+        {
+            Ok((_plan, rem_secs, new_exp)) => {
+                match st
+                    .db
+                    .resolve_account_transfer_status(&form.transfer_id, "Approved")
+                    .await
+                {
+                    Ok(done_trf) => {
+                        st.bot
+                            .update_origin_transfer_message(&done_trf, true, Some(new_exp))
+                            .await;
+                        st.bot
+                            .notify_requester_transfer_result(&done_trf, true, Some(new_exp))
+                            .await;
+                        Ok(Json(json!({
+                            "success": true,
+                            "transfer": done_trf,
+                            "message": format!(
+                                "Pindah akun {} disetujui ({} -> {}, sisa {}).",
+                                done_trf.transfer_id,
+                                done_trf.old_user_id,
+                                done_trf.new_user_id,
+                                cilik_db::format_remaining_duration(rem_secs)
+                            )
+                        })))
+                    }
+                    Err(e) => Ok(Json(json!({ "success": false, "message": e.to_string() }))),
+                }
+            }
+            Err(e) => Ok(Json(json!({ "success": false, "message": e.to_string() }))),
+        }
+    } else {
+        match st
+            .db
+            .resolve_account_transfer_status(&form.transfer_id, "Rejected")
+            .await
+        {
+            Ok(rej_trf) => {
+                st.bot
+                    .update_origin_transfer_message(&rej_trf, false, None)
+                    .await;
+                st.bot
+                    .notify_requester_transfer_result(&rej_trf, false, None)
+                    .await;
+                Ok(Json(json!({
+                    "success": true,
+                    "transfer": rej_trf,
+                    "message": format!("Pengajuan pindah akun {} ditolak.", rej_trf.transfer_id)
+                })))
+            }
+            Err(e) => Ok(Json(json!({ "success": false, "message": e.to_string() }))),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct DirectTransferForm {
+    pub old_user_id: i64,
+    pub new_user_id: i64,
+}
+
+pub async fn api_client_transfer(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Form(form): Form<DirectTransferForm>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_admin_sales(&st, &headers)?;
+    match st
+        .bot
+        .execute_account_transfer(form.old_user_id, form.new_user_id)
+        .await
+    {
+        Ok((done_plan, rem_secs, new_exp)) => {
+            let _ = st
+                .db
+                .create_account_transfer_request(
+                    st.config.owner_id,
+                    "Owner (Portal)",
+                    "",
+                    form.old_user_id,
+                    form.new_user_id,
+                    "",
+                    &done_plan,
+                    rem_secs,
+                    "Direct Owner Portal",
+                    "Approved",
+                    0,
+                    0,
+                )
+                .await;
+            let exp_wib = new_exp
+                .with_timezone(&Jakarta)
+                .format("%d-%m-%Y %H:%M WIB")
+                .to_string();
+            Ok(Json(json!({
+                "success": true,
+                "message": format!(
+                    "Pindah akun {} -> {} berhasil! Plan {}, sisa {} (exp {} WIB), tagihan seller Rp0.",
+                    form.old_user_id,
+                    form.new_user_id,
+                    done_plan.to_uppercase(),
+                    cilik_db::format_remaining_duration(rem_secs),
+                    exp_wib
+                )
+            })))
+        }
+        Err(e) => Ok(Json(json!({ "success": false, "message": e.to_string() }))),
+    }
+}
+
+#[derive(Deserialize)]
 pub struct MonthlyQuery {
     pub year: Option<i32>,
     pub month: Option<u32>,

@@ -673,6 +673,206 @@ impl BotManager {
                     .await;
             }
 
+            "pindah" | "gantiakun" => {
+                if !self.config.is_seller_group(chat_id) && !self.config.is_admin(user_id) {
+                    return;
+                }
+                let incoming_msg_id = msg.get("message_id").and_then(|v| v.as_i64());
+                let Some(old_arg) = parts.get(1).copied() else {
+                    let _ = self
+                        .send_html_reply_with_markup(
+                            chat_id,
+                            incoming_msg_id,
+                            "Usage: <code>/pindah &lt;user_id_lama&gt; &lt;@username_baru|user_id_baru&gt;</code>\n\n\
+                             Contoh: <code>/pindah 111222333 @akunbaru</code>\n\
+                             <i>(Memindahkan sisa masa aktif murni tanpa bonus &amp; tanpa menambah tagihan seller)</i>",
+                            None,
+                        )
+                        .await;
+                    return;
+                };
+                let old_uid = match old_arg.trim().parse::<i64>() {
+                    Ok(id) => id,
+                    Err(_) => match self.resolve_target_user(msg, Some(old_arg)).await {
+                        Ok((id, _)) => id,
+                        Err(e) => {
+                            let _ = self
+                                .send_html_reply_with_markup(chat_id, incoming_msg_id, &format!("❌ Akun lama tidak valid: {e}"), None)
+                                .await;
+                            return;
+                        }
+                    },
+                };
+                let (new_uid, new_label) = match self.resolve_target_user(msg, parts.get(2).copied()).await {
+                    Ok(v) => v,
+                    Err(e) => {
+                        let _ = self
+                            .send_html_reply_with_markup(
+                                chat_id,
+                                incoming_msg_id,
+                                &format!("Usage: <code>/pindah &lt;user_id_lama&gt; &lt;@username_baru|user_id_baru&gt;</code>\n\n❌ Akun baru tidak valid: {e}"),
+                                None,
+                            )
+                            .await;
+                        return;
+                    }
+                };
+                if old_uid == new_uid {
+                    let _ = self
+                        .send_html_reply_with_markup(chat_id, incoming_msg_id, "❌ User ID lama dan baru tidak boleh sama.", None)
+                        .await;
+                    return;
+                }
+
+                let now_utc = Utc::now();
+                let old_exp = self.db.get_date_end(old_uid).await.ok().flatten();
+                let remaining_secs = old_exp
+                    .map(|dt| (dt - now_utc).num_seconds())
+                    .unwrap_or(0);
+                if remaining_secs <= 0 {
+                    let _ = self
+                        .send_html_reply_with_markup(
+                            chat_id,
+                            incoming_msg_id,
+                            &format!("❌ User lama <code>{old_uid}</code> tidak terdaftar atau sisa masa aktifnya sudah habis."),
+                            None,
+                        )
+                        .await;
+                    return;
+                }
+
+                let plan = self
+                    .db
+                    .get_plan(old_uid)
+                    .await
+                    .unwrap_or_else(|_| "small".to_string());
+                let revoked_list = self.db.get_revoked().await.unwrap_or_default();
+                let old_status_note = if self.clients.is_online(old_uid) {
+                    "⚠️ Masih Online (Aktif)"
+                } else if revoked_list.contains(&old_uid) {
+                    "Revoked / Keban ✅"
+                } else {
+                    "Offline / Belum Login"
+                };
+                let new_uname = parts
+                    .get(2)
+                    .copied()
+                    .filter(|s| s.starts_with('@'))
+                    .map(|s| s.trim_start_matches('@'))
+                    .unwrap_or("");
+                let seller_rec = self.db.get_seller_by_telegram_id(user_id).await.ok().flatten();
+                let seller_id_str = seller_rec
+                    .as_ref()
+                    .map(|s| s.seller_id.as_str())
+                    .unwrap_or("");
+
+                // Owner executes immediately; Seller submits 1-click approval to Owner PM
+                if user_id == self.config.owner_id {
+                    match self.execute_account_transfer(old_uid, new_uid).await {
+                        Ok((done_plan, rem_secs, new_exp)) => {
+                            let _ = self
+                                .db
+                                .create_account_transfer_request(
+                                    user_id,
+                                    first_name,
+                                    seller_id_str,
+                                    old_uid,
+                                    new_uid,
+                                    new_uname,
+                                    &done_plan,
+                                    rem_secs,
+                                    old_status_note,
+                                    "Approved",
+                                    0,
+                                    0,
+                                )
+                                .await;
+                            let rem_str = cilik_db::format_remaining_duration(rem_secs);
+                            let exp_wib = new_exp
+                                .with_timezone(&Jakarta)
+                                .format("%d-%B-%Y %H:%M WIB")
+                                .to_string();
+                            let target_extra = new_label
+                                .as_deref()
+                                .map(|n| format!(" ({})", escape_html(n)))
+                                .unwrap_or_default();
+                            let ok_html = format!(
+                                "✅ <b>Pindah Akun Berhasil!</b>\n\n\
+                                 • <b>Akun Lama:</b> <code>{old_uid}</code> <i>(dicabut)</i>\n\
+                                 • <b>Akun Baru:</b> <code>{new_uid}</code>{target_extra}\n\
+                                 • <b>Plan:</b> <b>{}</b>\n\
+                                 • <b>Sisa Dipindahkan:</b> <code>{rem_str}</code>\n\
+                                 • <b>Expired Baru:</b> <code>{exp_wib}</code>\n\
+                                 • <b>Tagihan Seller:</b> <code>Rp0 (Kompensasi)</code>",
+                                done_plan.to_uppercase(),
+                            );
+                            let _ = self
+                                .send_html_reply_with_markup(chat_id, incoming_msg_id, &ok_html, None)
+                                .await;
+                        }
+                        Err(e) => {
+                            let _ = self
+                                .send_html_reply_with_markup(chat_id, incoming_msg_id, &format!("❌ Gagal pindah akun: {e}"), None)
+                                .await;
+                        }
+                    }
+                } else {
+                    let rem_str = cilik_db::format_remaining_duration(remaining_secs);
+                    let wait_html = format!(
+                        "⏳ <b>Menunggu Persetujuan Pindah Akun dari Owner</b>\n\n\
+                         • <b>Akun Lama:</b> <code>{old_uid}</code> ({old_status_note})\n\
+                         • <b>Akun Baru:</b> <code>{new_uid}</code>{}\n\
+                         • <b>Plan:</b> <b>{}</b> | <b>Sisa:</b> <code>{rem_str}</code>\n\n\
+                         <i>Pengajuan telah dikirim ke Owner. Pesan ini akan otomatis diperbarui setelah Owner konfirmasi.</i>",
+                        if new_uname.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" (@{})", escape_html(new_uname))
+                        },
+                        plan.to_uppercase(),
+                    );
+                    let sent_msg_id = self
+                        .send_html_reply_returning_id(chat_id, incoming_msg_id, &wait_html)
+                        .await
+                        .unwrap_or(0);
+                    match self
+                        .db
+                        .create_account_transfer_request(
+                            user_id,
+                            first_name,
+                            seller_id_str,
+                            old_uid,
+                            new_uid,
+                            new_uname,
+                            &plan,
+                            remaining_secs,
+                            old_status_note,
+                            "Pending",
+                            chat_id,
+                            sent_msg_id,
+                        )
+                        .await
+                    {
+                        Ok(trf) => {
+                            self.notify_owner_transfer_request(&trf).await;
+                        }
+                        Err(e) => {
+                            if sent_msg_id != 0 {
+                                let tgt = EditTarget::Chat {
+                                    chat_id,
+                                    message_id: sent_msg_id,
+                                };
+                                self.edit_target_html(&tgt, &format!("❌ {e}"), None).await;
+                            } else {
+                                let _ = self
+                                    .send_html_reply_with_markup(chat_id, incoming_msg_id, &format!("❌ {e}"), None)
+                                    .await;
+                            }
+                        }
+                    }
+                }
+            }
+
             "ceksmall" | "cek" | "info" | "ingfo" => {
                 if !self.config.is_seller_group(chat_id) && !self.config.is_admin(user_id) {
                     return;
@@ -1953,6 +2153,118 @@ impl BotManager {
             return;
         }
 
+        // 4j. Owner Approves / Rejects Account Transfer (`trf_approve ` / `trf_reject `)
+        if let Some(trf_id) = data
+            .strip_prefix("trf_approve ")
+            .or_else(|| data.strip_prefix("trf_reject "))
+        {
+            if actor_id != self.config.owner_id {
+                self.answer_callback(cb_id, "⛔ Khusus Owner.", true).await;
+                return;
+            }
+            let approve = data.starts_with("trf_approve ");
+            let trf_id = trf_id.trim();
+            let Some(trf_cur) = self
+                .db
+                .get_account_transfer_by_id(trf_id)
+                .await
+                .ok()
+                .flatten()
+            else {
+                self.answer_callback(cb_id, "❌ Pengajuan pindah akun tidak ditemukan.", true)
+                    .await;
+                return;
+            };
+            if trf_cur.status != "Pending" {
+                self.answer_callback(
+                    cb_id,
+                    &format!("ℹ️ Pengajuan {} sudah berstatus {}.", trf_cur.transfer_id, trf_cur.status),
+                    true,
+                )
+                .await;
+                return;
+            }
+
+            if approve {
+                match self
+                    .execute_account_transfer(trf_cur.old_user_id, trf_cur.new_user_id)
+                    .await
+                {
+                    Ok((done_plan, rem_secs, new_exp)) => {
+                        if let Ok(done_trf) = self
+                            .db
+                            .resolve_account_transfer_status(trf_id, "Approved")
+                            .await
+                        {
+                            self.answer_callback(cb_id, "✅ Pindah akun disetujui & selesai!", false)
+                                .await;
+                            let rem_str = cilik_db::format_remaining_duration(rem_secs);
+                            let exp_wib = new_exp
+                                .with_timezone(&Jakarta)
+                                .format("%d-%B-%Y %H:%M WIB")
+                                .to_string();
+                            let done_html = format!(
+                                "✅ <b>PINDAH AKUN DISETUJUI</b>\n\n\
+                                 • <b>ID:</b> <code>{}</code>\n\
+                                 • <b>Pengaju:</b> <b>{}</b>\n\
+                                 • <b>Akun Lama:</b> <code>{}</code> <i>(dicabut)</i>\n\
+                                 • <b>Akun Baru:</b> <code>{}</code>\n\
+                                 • <b>Plan:</b> <b>{}</b> | <b>Sisa:</b> <code>{rem_str}</code>\n\
+                                 • <b>Expired Baru:</b> <code>{exp_wib}</code>\n\
+                                 • <b>Tagihan Seller:</b> <code>Rp0 (Kompensasi)</code>",
+                                escape_html(&done_trf.transfer_id),
+                                escape_html(&done_trf.requester_name),
+                                done_trf.old_user_id,
+                                done_trf.new_user_id,
+                                done_plan.to_uppercase(),
+                            );
+                            self.edit_target_html(&target, &done_html, None).await;
+                            self.update_origin_transfer_message(&done_trf, true, Some(new_exp))
+                                .await;
+                            self.notify_requester_transfer_result(&done_trf, true, Some(new_exp))
+                                .await;
+                        }
+                    }
+                    Err(e) => {
+                        self.answer_callback(cb_id, &format!("⚠️ Gagal: {e}"), true)
+                            .await;
+                    }
+                }
+            } else {
+                match self
+                    .db
+                    .resolve_account_transfer_status(trf_id, "Rejected")
+                    .await
+                {
+                    Ok(rej_trf) => {
+                        self.answer_callback(cb_id, "❌ Pengajuan pindah akun ditolak.", false)
+                            .await;
+                        let rej_html = format!(
+                            "❌ <b>PINDAH AKUN DITOLAK</b>\n\n\
+                             • <b>ID:</b> <code>{}</code>\n\
+                             • <b>Pengaju:</b> <b>{}</b>\n\
+                             • <b>Akun Lama:</b> <code>{}</code> → <code>{}</code>\n\
+                             • <b>Waktu:</b> <code>{}</code>",
+                            escape_html(&rej_trf.transfer_id),
+                            escape_html(&rej_trf.requester_name),
+                            rej_trf.old_user_id,
+                            rej_trf.new_user_id,
+                            escape_html(&rej_trf.resolved_at),
+                        );
+                        self.edit_target_html(&target, &rej_html, None).await;
+                        self.update_origin_transfer_message(&rej_trf, false, None)
+                            .await;
+                        self.notify_requester_transfer_result(&rej_trf, false, None)
+                            .await;
+                    }
+                    Err(e) => {
+                        self.answer_callback(cb_id, &format!("⚠️ {e}"), true).await;
+                    }
+                }
+            }
+            return;
+        }
+
         // 4c. Inline YouTube Download buttons (`download_video <id>` / `download_audio <id>`)
         if let Some(vid) = data
             .strip_prefix("download_video ")
@@ -3220,6 +3532,170 @@ impl BotManager {
             )
         };
         let _ = self.send_html(adj.seller_telegram_id, &html).await;
+    }
+
+    /// Notify Owner via PM with 1-click Approve / Reject buttons when a seller requests `/pindah`.
+    pub async fn notify_owner_transfer_request(&self, trf: &cilik_db::AccountTransferRequest) {
+        if self.config.owner_id == 0 {
+            return;
+        }
+        let rem_str = cilik_db::format_remaining_duration(trf.remaining_secs);
+        let new_disp = if !trf.new_username.is_empty() {
+            format!("@{} (<code>{}</code>)", escape_html(&trf.new_username), trf.new_user_id)
+        } else {
+            format!("<code>{}</code>", trf.new_user_id)
+        };
+        let seller_tag = if trf.seller_id.is_empty() {
+            format!("<code>{}</code>", trf.requester_id)
+        } else {
+            format!("<code>{}</code>", escape_html(&trf.seller_id))
+        };
+        let html = format!(
+            "🔄 <b>Pengajuan Pindah Akun (Ganti Akun / Keban)</b>\n\n\
+             • <b>ID:</b> <code>{}</code>\n\
+             • <b>Pengaju:</b> <b>{}</b> ({seller_tag})\n\
+             • <b>Akun Lama:</b> <code>{}</code>\n\
+             • <b>Status Akun Lama:</b> <b>{}</b>\n\
+             • <b>Akun Baru:</b> {new_disp}\n\
+             • <b>Plan:</b> <b>{}</b>\n\
+             • <b>Sisa Masa Aktif:</b> <b><code>{rem_str}</code></b> <i>(tanpa bonus)</i>\n\
+             • <b>Tagihan Seller:</b> <code>Rp0 (Kompensasi)</code>\n\
+             • <b>Waktu Ajuan:</b> <code>{}</code>",
+            escape_html(&trf.transfer_id),
+            escape_html(&trf.requester_name),
+            trf.old_user_id,
+            escape_html(&trf.old_status_note),
+            escape_html(&trf.plan.to_uppercase()),
+            escape_html(&trf.requested_at),
+        );
+        let markup = json!({
+            "inline_keyboard": [[
+                { "text": "✅ Setujui Pindah Akun", "callback_data": format!("trf_approve {}", trf.transfer_id) },
+                { "text": "❌ Tolak", "callback_data": format!("trf_reject {}", trf.transfer_id) }
+            ]]
+        });
+        let _ = self
+            .send_html_with_markup(self.config.owner_id, &html, Some(markup))
+            .await;
+    }
+
+    /// Live-edit the seller group's `⏳ Menunggu Persetujuan Pindah Akun` message once Owner decides.
+    pub async fn update_origin_transfer_message(
+        &self,
+        trf: &cilik_db::AccountTransferRequest,
+        approved: bool,
+        new_expiry: Option<chrono::DateTime<Utc>>,
+    ) {
+        if trf.origin_chat_id == 0 || trf.origin_message_id == 0 {
+            return;
+        }
+        let target = EditTarget::Chat {
+            chat_id: trf.origin_chat_id,
+            message_id: trf.origin_message_id,
+        };
+        let html = if approved {
+            let rem_str = cilik_db::format_remaining_duration(trf.remaining_secs);
+            let exp_line = new_expiry
+                .map(|dt| {
+                    format!(
+                        "\n• <b>Expired Baru:</b> <code>{}</code>",
+                        dt.with_timezone(&Jakarta).format("%d-%B-%Y %H:%M WIB")
+                    )
+                })
+                .unwrap_or_default();
+            format!(
+                "✅ <b>PINDAH AKUN DISETUJUI OWNER!</b>\n\n\
+                 • <b>ID:</b> <code>{}</code>\n\
+                 • <b>Akun Lama:</b> <code>{}</code> <i>(dicabut)</i>\n\
+                 • <b>Akun Baru:</b> <code>{}</code>\n\
+                 • <b>Plan:</b> <b>{}</b> | <b>Sisa:</b> <code>{rem_str}</code>{exp_line}\n\
+                 • <b>Tagihan Seller:</b> <code>Rp0 (Kompensasi)</code>\n\n\
+                 <i>Akses /buatbot untuk akun baru sudah aktif &amp; settingan lama telah disalin.</i>",
+                escape_html(&trf.transfer_id),
+                trf.old_user_id,
+                trf.new_user_id,
+                escape_html(&trf.plan.to_uppercase()),
+            )
+        } else {
+            format!(
+                "❌ <b>PENGAJUAN PINDAH AKUN DITOLAK OWNER</b>\n\n\
+                 • <b>ID:</b> <code>{}</code>\n\
+                 • <b>Akun Lama:</b> <code>{}</code> → <code>{}</code>\n\n\
+                 <i>Silakan hubungi Owner untuk informasi lebih lanjut.</i>",
+                escape_html(&trf.transfer_id),
+                trf.old_user_id,
+                trf.new_user_id,
+            )
+        };
+        self.edit_target_html(&target, &html, None).await;
+    }
+
+    /// Notify Seller via PM when Owner approves or rejects their `/pindah` request.
+    pub async fn notify_requester_transfer_result(
+        &self,
+        trf: &cilik_db::AccountTransferRequest,
+        approved: bool,
+        new_expiry: Option<chrono::DateTime<Utc>>,
+    ) {
+        if trf.requester_id == 0 || trf.requester_id == self.config.owner_id {
+            return;
+        }
+        let html = if approved {
+            let rem_str = cilik_db::format_remaining_duration(trf.remaining_secs);
+            let exp_str = new_expiry
+                .map(|dt| dt.with_timezone(&Jakarta).format("%d-%m-%Y %H:%M WIB").to_string())
+                .unwrap_or_else(|| "-".to_string());
+            format!(
+                "✅ <b>Pengajuan Pindah Akun Disetujui!</b>\n\n\
+                 • <b>ID:</b> <code>{}</code>\n\
+                 • <b>Akun Lama:</b> <code>{}</code> → <b>Akun Baru:</b> <code>{}</code>\n\
+                 • <b>Plan:</b> <b>{}</b> | <b>Sisa:</b> <code>{rem_str}</code>\n\
+                 • <b>Expired Baru:</b> <code>{exp_str}</code>\n\
+                 • <b>Tagihan:</b> <code>Rp0</code>",
+                escape_html(&trf.transfer_id),
+                trf.old_user_id,
+                trf.new_user_id,
+                escape_html(&trf.plan.to_uppercase()),
+            )
+        } else {
+            format!(
+                "❌ <b>Pengajuan Pindah Akun Ditolak Owner</b>\n\n\
+                 • <b>ID:</b> <code>{}</code>\n\
+                 • <b>Akun Lama:</b> <code>{}</code> → <code>{}</code>",
+                escape_html(&trf.transfer_id),
+                trf.old_user_id,
+                trf.new_user_id,
+            )
+        };
+        let _ = self.send_html(trf.requester_id, &html).await;
+    }
+
+    async fn send_html_reply_returning_id(
+        &self,
+        chat_id: i64,
+        reply_to_message_id: Option<i64>,
+        html: &str,
+    ) -> anyhow::Result<i64> {
+        let mut payload = json!({
+            "chat_id": chat_id,
+            "text": html,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": true
+        });
+        if let Some(mid) = reply_to_message_id {
+            payload["reply_to_message_id"] = json!(mid);
+        }
+        let resp = self
+            .http
+            .post(self.api_url("sendMessage"))
+            .json(&payload)
+            .send()
+            .await?;
+        let val: Value = resp.json().await.unwrap_or(Value::Null);
+        Ok(val
+            .pointer("/result/message_id")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0))
     }
 
     async fn build_owner_panel(&self, is_private: bool) -> (String, Value) {

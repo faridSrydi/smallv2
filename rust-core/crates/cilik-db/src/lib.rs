@@ -459,6 +459,47 @@ impl AppDatabase {
         Ok(extract_i64_array(found.as_ref(), "gbl"))
     }
 
+    /// Best-effort copy of a user's saved settings (prefixes, gcast blacklist, notes, filters, emotes, vars)
+    /// when transferring remaining subscription time from a banned/old Telegram account to a new account.
+    pub async fn copy_user_settings(&self, old_uid: i64, new_uid: i64) -> Result<()> {
+        if old_uid == new_uid {
+            return Ok(());
+        }
+        // 1. Copy prefixes
+        if let Ok(prefs) = self.get_prefixes(old_uid).await {
+            let _ = self.set_prefixes(new_uid, &prefs).await;
+        }
+        // 2. Copy gcast blacklist
+        let gbl = self.get_gcast_blacklist(old_uid).await.unwrap_or_default();
+        if !gbl.is_empty() {
+            let bl_coll: Collection<Document> = self.db_ubot().collection("blgcast");
+            let _ = bl_coll
+                .update_one(
+                    doc! { "user_id": new_uid },
+                    doc! { "$addToSet": { "gbl": { "$each": gbl } } },
+                )
+                .upsert(true)
+                .await;
+        }
+        // 3. Copy `ubot.vars` document (EMOTES, NOTES, FILTERS, vars, ANIMS, AUTOREACT, etc.)
+        let vars_coll: Collection<Document> = self.db_ubot().collection("vars");
+        if let Ok(Some(old_doc)) = vars_coll.find_one(doc! { "_id": old_uid }).await {
+            let mut set_doc = Document::new();
+            for (k, v) in old_doc.into_iter() {
+                if k != "_id" {
+                    set_doc.insert(k, v);
+                }
+            }
+            if !set_doc.is_empty() {
+                let _ = vars_coll
+                    .update_one(doc! { "_id": new_uid }, doc! { "$set": set_doc })
+                    .upsert(true)
+                    .await;
+            }
+        }
+        Ok(())
+    }
+
     // ==================== TOP COMMANDS & SUGGESTIONS (`topcmdbot.*`) ====================
 
     pub async fn increment_top_cmd(&self, cmd_name: &str) -> Result<()> {
