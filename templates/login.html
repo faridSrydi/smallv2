@@ -2,241 +2,194 @@
 <html lang="id">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Login - Cilik Userbot Monitoring</title>
-    <!-- Google Fonts -->
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Inter:wght@400;500&display=swap" rel="stylesheet">
-    <!-- Bootstrap 5 CSS -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Cilik SmallUbot — Admin Portal</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <!-- Bootstrap Icons -->
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.5/font/bootstrap-icons.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css">
     <style>
         :root {
-            --primary: #4f46e5;
-            --primary-hover: #4338ca;
+            --primary: #2563eb;
+            --primary-hover: #1d4ed8;
+            --accent: #0284c7;
             --dark: #0f172a;
             --muted: #64748b;
-            --bg-body: #f8fafc;
+            --bg-body: #eef6ff;
         }
-
+        * { box-sizing: border-box; }
         body {
             font-family: 'Inter', sans-serif;
-            background-color: var(--bg-body);
-            height: 100vh;
+            background: linear-gradient(135deg, #eff6ff 0%, #dbeafe 50%, #e0f2fe 100%);
+            min-height: 100vh;
             display: flex;
             align-items: center;
             justify-content: center;
+            padding: 20px;
             margin: 0;
             position: relative;
-            overflow: hidden;
+            overflow-x: hidden;
         }
-
-        /* Decorative blobs */
         .blob {
-            position: absolute;
+            position: fixed;
             border-radius: 50%;
             filter: blur(80px);
-            z-index: 1;
-            opacity: 0.5;
+            opacity: 0.45;
+            z-index: 0;
+            pointer-events: none;
         }
-        .blob-1 {
-            top: -10%;
-            left: -10%;
-            width: 300px;
-            height: 300px;
-            background-color: #e0e7ff;
-        }
-        .blob-2 {
-            bottom: -10%;
-            right: -10%;
-            width: 350px;
-            height: 350px;
-            background-color: #d1fae5;
-        }
-
-        .login-container {
-            position: relative;
-            z-index: 10;
-            width: 100%;
-            max-width: 440px;
-            padding: 20px;
-        }
+        .blob-1 { width: 340px; height: 340px; background: #60a5fa; top: -80px; right: -80px; }
+        .blob-2 { width: 300px; height: 300px; background: #38bdf8; bottom: -80px; left: -80px; }
 
         .login-card {
-            border: 1px solid #e2e8f0;
+            position: relative;
+            z-index: 1;
+            width: 100%;
+            max-width: 410px;
+            background: rgba(255, 255, 255, 0.96);
+            backdrop-filter: blur(16px);
+            border: 1px solid #bfdbfe;
             border-radius: 20px;
-            background: #ffffff;
-            box-shadow: 0 10px 30px rgba(15, 23, 42, 0.04);
-            padding: 45px 40px;
-            transition: transform 0.3s ease;
+            padding: 36px 32px;
+            box-shadow: 0 20px 50px rgba(37, 99, 235, 0.12);
         }
-
-        .login-card:hover {
-            transform: translateY(-2px);
-        }
-
         .logo-box {
-            width: 54px;
-            height: 54px;
-            border-radius: 14px;
-            background-color: #e0e7ff;
-            color: var(--primary);
-            display: flex;
+            width: 60px;
+            height: 60px;
+            border-radius: 16px;
+            background: linear-gradient(135deg, #2563eb, #0ea5e9);
+            color: #fff;
+            display: inline-flex;
             align-items: center;
             justify-content: center;
-            font-size: 26px;
-            margin: 0 auto 24px auto;
+            font-size: 28px;
+            box-shadow: 0 10px 24px rgba(37, 99, 235, 0.28);
+            margin-bottom: 16px;
         }
-
-        .login-title {
+        h4 {
             font-family: 'Plus Jakarta Sans', sans-serif;
             font-weight: 800;
             color: var(--dark);
-            font-size: 26px;
-            margin-bottom: 6px;
-            letter-spacing: -0.5px;
+            margin-bottom: 4px;
         }
-
-        .login-subtitle {
+        .subtitle {
             color: var(--muted);
-            font-size: 14px;
-            margin-bottom: 35px;
+            font-size: 13.5px;
+            margin-bottom: 28px;
         }
-
         .form-label {
-            font-weight: 600;
-            color: #334155;
-            font-size: 13px;
-            margin-bottom: 8px;
             font-family: 'Plus Jakarta Sans', sans-serif;
+            font-weight: 600;
+            font-size: 13px;
+            color: #1e293b;
+            margin-bottom: 6px;
         }
-
         .form-control {
             border-radius: 12px;
-            padding: 11px 16px;
-            border: 1px solid #cbd5e1;
-            font-size: 14px;
-            transition: all 0.2s ease;
-            background-color: #f8fafc;
+            padding: 11px 14px;
+            border: 1.5px solid #cbd5e1;
+            background: #f8fbff;
+            font-size: 15px;
+            transition: all 0.2s;
         }
-
         .form-control:focus {
-            background-color: #ffffff;
+            background: #ffffff;
             border-color: var(--primary);
-            box-shadow: 0 0 0 4px rgba(79, 70, 229, 0.15);
+            box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.15);
         }
-
-        .btn-primary {
-            background-color: var(--primary);
-            border-color: var(--primary);
+        .btn-blue {
+            background: linear-gradient(135deg, #2563eb, #0284c7);
+            border: none;
+            color: #fff;
             border-radius: 12px;
             padding: 12px;
-            font-weight: 600;
-            font-size: 14px;
             font-family: 'Plus Jakarta Sans', sans-serif;
-            transition: background-color 0.2s ease;
-            box-shadow: 0 4px 12px rgba(79, 70, 229, 0.15);
+            font-weight: 700;
+            font-size: 14.5px;
+            box-shadow: 0 8px 20px rgba(37, 99, 235, 0.28);
+            transition: all 0.2s;
         }
-
-        .btn-primary:hover {
-            background-color: var(--primary-hover);
-            border-color: var(--primary-hover);
+        .btn-blue:hover {
+            background: linear-gradient(135deg, #1d4ed8, #0369a1);
+            color: #fff;
+            transform: translateY(-1px);
         }
-
         .alert {
             font-size: 13px;
-            border-radius: 10px;
-            padding: 12px 16px;
+            border-radius: 12px;
             border: none;
-        }
-
-        /* Prevent Auto-Zoom on mobile devices when input is focused */
-        @media (max-width: 767.98px) {
-            .form-control, 
-            input {
-                font-size: 16px !important;
-            }
         }
     </style>
 </head>
 <body>
-
 <div class="blob blob-1"></div>
 <div class="blob blob-2"></div>
 
-<div class="login-container">
-    <div class="login-card">
-        <div class="text-center">
-            <div class="logo-box">
-                <i class="bi bi-cpu-fill"></i>
-            </div>
-            <h2 class="login-title">Cilik Smallbot</h2>
-            <p class="login-subtitle">Dashboard Monitoring Admin</p>
-        </div>
-
-        <div id="alert-container"></div>
-
-        <form id="login-form">
-            <div class="mb-3">
-                <label for="username" class="form-label">Username</label>
-                <input type="text" class="form-control" id="username" name="username" placeholder="Masukkan username" required autofocus>
-            </div>
-            <div class="mb-4">
-                <label for="password" class="form-label">Password</label>
-                <input type="password" class="form-control" id="password" name="password" placeholder="Masukkan password" required>
-            </div>
-            <button type="submit" class="btn btn-primary w-100 mb-2">Masuk ke Dashboard</button>
-        </form>
+<div class="login-card">
+    <div class="text-center">
+        <div class="logo-box"><i class="bi bi-shield-lock-fill"></i></div>
+        <h4>Cilik Admin Portal</h4>
+        <p class="subtitle">Masuk untuk mengelola userbot, grafik &amp; server</p>
     </div>
+
+    <div id="alert-container"></div>
+
+    <form id="loginForm">
+        <div class="mb-3">
+            <label for="username" class="form-label">Username</label>
+            <input type="text" class="form-control" id="username" placeholder="Masukkan username admin" required autocomplete="username">
+        </div>
+        <div class="mb-4">
+            <label for="password" class="form-label">Password</label>
+            <input type="password" class="form-control" id="password" placeholder="Masukkan password" required autocomplete="current-password">
+        </div>
+        <button type="submit" id="btnSubmit" class="btn btn-blue w-100">
+            <i class="bi bi-box-arrow-in-right me-1"></i> Masuk ke Dashboard
+        </button>
+    </form>
 </div>
 
 <script>
-    document.getElementById('login-form').addEventListener('submit', async function (e) {
+    if (window.Telegram && window.Telegram.WebApp) {
+        try {
+            window.Telegram.WebApp.ready();
+            window.Telegram.WebApp.expand();
+        } catch (_) {}
+    }
+
+    document.getElementById('loginForm').addEventListener('submit', async (e) => {
         e.preventDefault();
-        
-        const username = document.getElementById('username').value;
+        const btn = document.getElementById('btnSubmit');
+        const username = document.getElementById('username').value.trim();
         const password = document.getElementById('password').value;
         const alertContainer = document.getElementById('alert-container');
-        
         alertContainer.innerHTML = '';
-        
+        btn.disabled = true;
+        btn.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Memverifikasi...';
+
         try {
             const formData = new URLSearchParams();
             formData.append('username', username);
             formData.append('password', password);
-            
+
             const response = await fetch('/api/auth/login', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
                 body: formData
             });
-            
             const result = await response.json();
-            
             if (response.ok && result.success) {
                 window.location.href = '/';
             } else {
-                const alertHtml = `
-                    <div class="alert alert-danger alert-dismissible fade show" role="alert">
-                        <i class="bi bi-exclamation-triangle-fill me-2"></i> ${result.message || 'Username atau password salah.'}
-                        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-                    </div>
-                `;
-                alertContainer.innerHTML = alertHtml;
+                alertContainer.innerHTML = `<div class="alert alert-danger py-2 px-3 mb-3"><i class="bi bi-exclamation-circle-fill me-2"></i>${result.message || 'Username atau password salah.'}</div>`;
             }
-        } catch (error) {
-            console.error('Error during login:', error);
-            const alertHtml = `
-                <div class="alert alert-danger alert-dismissible fade show" role="alert">
-                    <i class="bi bi-wifi-off me-2"></i> Gagal terhubung ke server.
-                    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
-                </div>
-            `;
-            alertContainer.innerHTML = alertHtml;
+        } catch (err) {
+            alertContainer.innerHTML = `<div class="alert alert-danger py-2 px-3 mb-3"><i class="bi bi-wifi-off me-2"></i>Gagal terhubung ke server.</div>`;
+        } finally {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="bi bi-box-arrow-in-right me-1"></i> Masuk ke Dashboard';
         }
     });
 </script>
-
-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
 </body>
 </html>

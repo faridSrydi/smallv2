@@ -1820,7 +1820,6 @@ impl BotManager {
             "-".to_string()
         };
         let base_url = self.active_webapp_url().await;
-        let webapp_url = format!("{base_url}/webapp");
         let admin_url = format!("{base_url}/");
         let safe_base = escape_html(&base_url);
         let safe_os = escape_html(&stats.os_name);
@@ -1853,9 +1852,8 @@ impl BotManager {
              • <b>VC Sidecar:</b> <code>{vc_status}</code>\n\
              • <b>Uptime Bot:</b> <code>{bot_uptime}</code>\n\
              • <b>Uptime VPS:</b> <code>{host_uptime}</code>\n\n\
-             <b>🌐 Portal &amp; Web App</b>\n\
-             • <b>Admin Portal:</b> <code>{safe_base}/</code>\n\
-             • <b>Web App:</b> <code>{safe_base}/webapp</code>",
+             <b>🌐 Admin Portal</b>\n\
+             • <code>{safe_base}/</code>",
             stats.cpu_cores,
             stats.cpu_pct,
             escape_html(&stats.load_avg),
@@ -1871,21 +1869,25 @@ impl BotManager {
             if redis_ok { "Online ✅" } else { "Offline ❌" },
         );
 
-        let webapp_btn = if is_private && webapp_url.starts_with("https://") {
-            json!({"text": "🌐 Web App", "web_app": {"url": webapp_url}})
+        let admin_btn = if is_private && admin_url.starts_with("https://") {
+            json!({"text": "🛠️ Admin Portal", "web_app": {"url": admin_url}})
         } else {
-            json!({"text": "🌐 Web App", "url": webapp_url})
+            json!({"text": "🛠️ Admin Portal", "url": admin_url})
         };
-        let admin_btn = json!({"text": "🛠️ Admin Portal", "url": admin_url});
 
-        let mut rows: Vec<Vec<Value>> = Vec::new();
-        if base_url.starts_with("http://") || base_url.starts_with("https://") {
-            rows.push(vec![webapp_btn, admin_btn]);
-        }
-        rows.push(vec![
+        let mut rows: Vec<Vec<Value>> = vec![vec![
             json!({"text": "🔄 Refresh", "callback_data": "owner_panel_refresh"}),
-            json!({"text": "❌ Close", "callback_data": "owner_panel_close"}),
-        ]);
+        ]];
+        if base_url.starts_with("http://") || base_url.starts_with("https://") {
+            rows.push(vec![
+                json!({"text": "❌ Close", "callback_data": "owner_panel_close"}),
+                admin_btn,
+            ]);
+        } else {
+            rows.push(vec![
+                json!({"text": "❌ Close", "callback_data": "owner_panel_close"}),
+            ]);
+        }
 
         (html, json!({ "inline_keyboard": rows }))
     }

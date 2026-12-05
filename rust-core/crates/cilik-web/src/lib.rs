@@ -54,7 +54,14 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/clients", get(api_get_clients))
         .route("/api/clients/action", post(api_client_action))
         .route("/api/clients/expiry", post(api_client_expiry))
+        .route("/api/clients/plan", post(api_client_plan))
+        .route("/api/clients/activate", post(api_client_activate))
+        .route("/api/clients/bulk_restart", post(api_clients_bulk_restart))
+        .route("/api/clients/send_dm", post(api_client_send_dm))
         .route("/api/clients/add", post(api_add_client))
+        // Prem & Revoked Access
+        .route("/api/prem", get(api_get_prem))
+        .route("/api/prem/remove", post(api_remove_prem))
         // Suggestions & Broadcast
         .route("/api/suggestions", get(api_get_suggestions))
         .route("/api/suggestions/delete", post(api_delete_suggestion))
@@ -179,11 +186,17 @@ fn require_admin(st: &WebState, headers: &HeaderMap) -> Result<(), (StatusCode, 
 #[derive(Debug, Default)]
 struct HostMetrics {
     cpu_pct: f64,
+    cpu_cores: usize,
+    load_avg: String,
     ram_pct: f64,
     ram_total_gb: f64,
     ram_free_gb: f64,
+    proc_rss_mb: f64,
     disk_pct: f64,
     disk_total_gb: f64,
+    disk_used_gb: f64,
+    disk_avail_gb: f64,
+    host_uptime_secs: u64,
     os_name: String,
 }
 
@@ -216,8 +229,13 @@ fn parse_proc_meminfo(contents: &str) -> (f64, f64, f64) {
 }
 
 fn collect_host_metrics() -> HostMetrics {
+    let cpu_cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
     let mut m = HostMetrics {
         os_name: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        cpu_cores,
+        load_avg: "-".to_string(),
         ..Default::default()
     };
 
@@ -229,15 +247,37 @@ fn collect_host_metrics() -> HostMetrics {
     }
 
     if let Ok(loadavg) = std::fs::read_to_string("/proc/loadavg") {
-        let load1 = loadavg
+        let cols: Vec<&str> = loadavg.split_whitespace().collect();
+        if cols.len() >= 3 {
+            m.load_avg = format!("{} / {} / {}", cols[0], cols[1], cols[2]);
+            let load1 = cols[0].parse::<f64>().unwrap_or(0.0);
+            m.cpu_pct = ((load1 / (cpu_cores as f64).max(1.0)) * 100.0).clamp(0.0, 100.0);
+        }
+    }
+
+    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("VmRSS:") {
+                if let Some(kb) = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|v| v.parse::<f64>().ok())
+                {
+                    m.proc_rss_mb = kb / 1024.0;
+                }
+                break;
+            }
+        }
+    }
+
+    if let Ok(up) = std::fs::read_to_string("/proc/uptime") {
+        if let Some(secs) = up
             .split_whitespace()
             .next()
             .and_then(|v| v.parse::<f64>().ok())
-            .unwrap_or(0.0);
-        let cpus = std::thread::available_parallelism()
-            .map(|n| n.get() as f64)
-            .unwrap_or(1.0);
-        m.cpu_pct = ((load1 / cpus) * 100.0).clamp(0.0, 100.0);
+        {
+            m.host_uptime_secs = secs.max(0.0) as u64;
+        }
     }
 
     if let Ok(os_rel) = std::fs::read_to_string("/etc/os-release") {
@@ -257,8 +297,12 @@ fn collect_host_metrics() -> HostMetrics {
                 let cols: Vec<&str> = line.split_whitespace().collect();
                 if cols.len() >= 5 {
                     let tot_kb = cols[1].parse::<f64>().unwrap_or(0.0);
+                    let used_kb = cols[2].parse::<f64>().unwrap_or(0.0);
+                    let avail_kb = cols[3].parse::<f64>().unwrap_or(0.0);
                     let pct = cols[4].trim_end_matches('%').parse::<f64>().unwrap_or(0.0);
                     m.disk_total_gb = tot_kb / (1024.0 * 1024.0);
+                    m.disk_used_gb = used_kb / (1024.0 * 1024.0);
+                    m.disk_avail_gb = avail_kb / (1024.0 * 1024.0);
                     m.disk_pct = pct;
                 }
             }
@@ -281,39 +325,99 @@ async fn api_system_stats(
     let vc_health = st.vc_client.health().await.ok();
 
     let all_bots = st.db.get_userbots().await.unwrap_or_default();
+    let prem_list = st.db.get_prem().await.unwrap_or_default();
+    let revoked_list = st.db.get_revoked().await.unwrap_or_default();
     let mut plan_small = 0usize;
     let mut plan_pro = 0usize;
+    let mut exp_expired = 0usize;
+    let mut exp_soon_3d = 0usize;
+    let mut exp_week_7d = 0usize;
+    let mut exp_month_30d = 0usize;
+    let mut exp_long = 0usize;
+    let now = Utc::now();
+
     for b in &all_bots {
-        let p = st.db.get_plan(b.user_id).await.unwrap_or_else(|_| "small".into());
+        let p = st
+            .db
+            .get_plan(b.user_id)
+            .await
+            .unwrap_or_else(|_| "small".into());
         if p.to_ascii_lowercase().contains("pro") {
             plan_pro += 1;
         } else {
             plan_small += 1;
         }
+        match st.db.get_date_end(b.user_id).await.ok().flatten() {
+            None => exp_expired += 1,
+            Some(dt) => {
+                let rem_hours = (dt - now).num_hours();
+                if rem_hours <= 0 {
+                    exp_expired += 1;
+                } else if rem_hours <= 72 {
+                    exp_soon_3d += 1;
+                } else if rem_hours <= 168 {
+                    exp_week_7d += 1;
+                } else if rem_hours <= 720 {
+                    exp_month_30d += 1;
+                } else {
+                    exp_long += 1;
+                }
+            }
+        }
     }
-    let top_commands = st.db.get_top_commands(6).await.unwrap_or_default();
+    let active_clients = st.clients.active_count();
+    let total_clients = all_bots.len();
+    let offline_clients = total_clients.saturating_sub(active_clients);
+    let top_commands = st.db.get_top_commands(10).await.unwrap_or_default();
+    let tunnel_url = st
+        .db
+        .get_var("SYSTEM", "WEB_APP_URL")
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| st.config.web_app_url.clone());
+
+    let ram_used_gb = (host.ram_total_gb - host.ram_free_gb).max(0.0);
 
     Ok(Json(json!({
         "system": {
             "cpu": (host.cpu_pct * 10.0).round() / 10.0,
+            "cpu_cores": host.cpu_cores,
+            "load_avg": host.load_avg,
             "ram": (host.ram_pct * 10.0).round() / 10.0,
-            "ram_total": (host.ram_total_gb * 10.0).round() / 10.0,
-            "ram_free": (host.ram_free_gb * 10.0).round() / 10.0,
+            "ram_total": (host.ram_total_gb * 100.0).round() / 100.0,
+            "ram_used": (ram_used_gb * 100.0).round() / 100.0,
+            "ram_free": (host.ram_free_gb * 100.0).round() / 100.0,
+            "proc_rss_mb": (host.proc_rss_mb * 10.0).round() / 10.0,
             "disk": (host.disk_pct * 10.0).round() / 10.0,
-            "disk_total": (host.disk_total_gb * 10.0).round() / 10.0,
+            "disk_total": (host.disk_total_gb * 100.0).round() / 100.0,
+            "disk_used": (host.disk_used_gb * 100.0).round() / 100.0,
+            "disk_avail": (host.disk_avail_gb * 100.0).round() / 100.0,
+            "bot_uptime_secs": st.clients.uptime_secs(),
+            "host_uptime_secs": host.host_uptime_secs,
             "os": host.os_name,
-            "python": "Rust v2 Core (Single-Process)"
+            "tunnel_url": tunnel_url,
+            "engine": "Cilik v2 Core"
         },
         "db_connected": db_connected,
         "redis_connected": redis_connected,
         "vc_sidecar_connected": vc_health.is_some(),
-        "vc_active_calls": vc_health.map(|h| h.active_calls).unwrap_or(0),
-        "active_clients": st.clients.active_count(),
-        "total_clients": all_bots.len(),
-        "active_workers": 1,
-        "needed_workers": 1,
+        "vc_active_calls": vc_health.as_ref().map(|h| h.active_calls).unwrap_or(0),
+        "vc_active_engines": vc_health.as_ref().map(|h| h.active_engines).unwrap_or(0),
+        "active_clients": active_clients,
+        "offline_clients": offline_clients,
+        "total_clients": total_clients,
+        "prem_count": prem_list.len(),
+        "revoked_count": revoked_list.len(),
         "top_commands": top_commands,
-        "plan_stats": { "small": plan_small, "pro": plan_pro }
+        "plan_stats": { "small": plan_small, "pro": plan_pro },
+        "exp_buckets": {
+            "expired": exp_expired,
+            "soon_3d": exp_soon_3d,
+            "week_7d": exp_week_7d,
+            "month_30d": exp_month_30d,
+            "long": exp_long
+        }
     })))
 }
 
@@ -455,6 +559,185 @@ async fn api_add_client(
         Ok(_) => Ok(Json(json!({ "success": true, "message": format!("Client {} berhasil ditambahkan & langsung online.", form.user_id) }))),
         Err(e) => Ok(Json(json!({ "success": false, "message": format!("Tersimpan ke DB, tetapi gagal start: {e}") }))),
     }
+}
+
+#[derive(Deserialize)]
+struct ClientPlanForm {
+    user_id: i64,
+    plan: String,
+}
+
+async fn api_client_plan(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Form(form): Form<ClientPlanForm>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_admin(&st, &headers)?;
+    let normalized = if form.plan.to_ascii_lowercase().contains("pro") {
+        "smallpro"
+    } else {
+        "small"
+    };
+    if let Err(e) = st.db.set_plan(form.user_id, normalized).await {
+        return Ok(Json(json!({ "success": false, "message": format!("Gagal ubah paket: {e}") })));
+    }
+    Ok(Json(json!({
+        "success": true,
+        "message": format!("Paket user {} berhasil diubah ke {}.", form.user_id, normalized.to_uppercase())
+    })))
+}
+
+#[derive(Deserialize)]
+struct ActivateUserForm {
+    user_id: i64,
+    plan: String,
+    days: i64,
+}
+
+async fn api_client_activate(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Form(form): Form<ActivateUserForm>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_admin(&st, &headers)?;
+    let days = form.days.clamp(1, 3650);
+    let plan = if form.plan.to_ascii_lowercase().contains("pro") {
+        "smallpro"
+    } else {
+        "small"
+    };
+    let base = st
+        .db
+        .get_date_end(form.user_id)
+        .await
+        .ok()
+        .flatten()
+        .filter(|d| *d > Utc::now())
+        .unwrap_or_else(Utc::now);
+    let new_exp = base + chrono::Duration::days(days);
+    let _ = st.db.add_prem(form.user_id).await;
+    let _ = st.db.set_plan(form.user_id, plan).await;
+    if let Err(e) = st.db.set_date_end(form.user_id, new_exp).await {
+        return Ok(Json(json!({ "success": false, "message": format!("Gagal simpan masa aktif: {e}") })));
+    }
+    st.clients.set_expiry_cache(form.user_id, Some(new_exp));
+    let jkt = new_exp.with_timezone(&Jakarta);
+    let bot_uname = st.config.username_bot.trim().trim_start_matches('@');
+    let _ = st
+        .bot
+        .send_html(
+            form.user_id,
+            &format!(
+                "✅ <b>Akses {} Aktif</b>\n• <b>Masa Aktif:</b> <code>{} WIB</code>\n\nKetik <code>/buatbot</code> di @{bot_uname} untuk memulai pemasangan.",
+                if plan == "smallpro" { "Small Pro" } else { "Small" },
+                jkt.format("%d-%m-%Y %H:%M")
+            ),
+        )
+        .await;
+    Ok(Json(json!({
+        "success": true,
+        "message": format!("User {} diaktifkan ({}, {} hari, exp {} WIB).", form.user_id, plan.to_uppercase(), days, jkt.format("%d-%m-%Y %H:%M"))
+    })))
+}
+
+#[derive(Deserialize)]
+struct BulkRestartForm {
+    mode: String,
+}
+
+async fn api_clients_bulk_restart(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Form(form): Form<BulkRestartForm>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_admin(&st, &headers)?;
+    let all_bots = st.db.get_userbots().await.unwrap_or_default();
+    let restart_all = form.mode == "all";
+    let mut started = 0usize;
+    let mut failed = 0usize;
+    for rec in all_bots {
+        if !restart_all && st.clients.is_online(rec.user_id) {
+            continue;
+        }
+        match st.clients.hot_add_client(rec).await {
+            Ok(_) => started += 1,
+            Err(_) => failed += 1,
+        }
+    }
+    Ok(Json(json!({
+        "success": true,
+        "message": format!("Bulk start selesai: {} berhasil online, {} gagal.", started, failed)
+    })))
+}
+
+#[derive(Deserialize)]
+struct SendDmForm {
+    user_id: i64,
+    text: String,
+}
+
+async fn api_client_send_dm(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Form(form): Form<SendDmForm>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_admin(&st, &headers)?;
+    if form.text.trim().is_empty() {
+        return Ok(Json(json!({ "success": false, "message": "Pesan tidak boleh kosong." })));
+    }
+    match st.bot.send_html(form.user_id, form.text.trim()).await {
+        Ok(_) => Ok(Json(json!({ "success": true, "message": format!("Pesan terkirim ke {}.", form.user_id) }))),
+        Err(e) => Ok(Json(json!({ "success": false, "message": format!("Gagal kirim pesan: {e}") }))),
+    }
+}
+
+async fn api_get_prem(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_admin(&st, &headers)?;
+    let prem_ids = st.db.get_prem().await.unwrap_or_default();
+    let revoked_ids = st.db.get_revoked().await.unwrap_or_default();
+    let mut prem_items = Vec::with_capacity(prem_ids.len());
+    for uid in prem_ids {
+        let plan = st.db.get_plan(uid).await.unwrap_or_else(|_| "small".into());
+        let expiry = st
+            .db
+            .get_date_end(uid)
+            .await
+            .ok()
+            .flatten()
+            .map(|d| d.to_rfc3339());
+        prem_items.push(json!({
+            "user_id": uid,
+            "plan": plan,
+            "expiry": expiry,
+            "has_ubot": st.db.get_ubot(uid).await.ok().flatten().is_some(),
+            "is_online": st.clients.is_online(uid)
+        }));
+    }
+    Ok(Json(json!({
+        "prem": prem_items,
+        "revoked": revoked_ids
+    })))
+}
+
+#[derive(Deserialize)]
+struct RemovePremForm {
+    user_id: i64,
+}
+
+async fn api_remove_prem(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Form(form): Form<RemovePremForm>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_admin(&st, &headers)?;
+    let _ = st.db.remove_prem(form.user_id).await;
+    Ok(Json(json!({
+        "success": true,
+        "message": format!("Akses prem user {} dicabut.", form.user_id)
+    })))
 }
 
 // ==================== SUGGESTIONS & BROADCAST ====================

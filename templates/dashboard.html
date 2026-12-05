@@ -2,1718 +2,1518 @@
 <html lang="id">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Cilik Smallbot - Dashboard Monitoring</title>
-    <!-- Google Fonts -->
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=Inter:wght@300;400;500;600;700&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet">
-    <!-- Bootstrap 5 CSS -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Cilik SmallUbot — Admin Portal</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Inter:wght@400;500;600&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <!-- Bootstrap Icons -->
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.5/font/bootstrap-icons.css">
-    <!-- Chart.js -->
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
     <style>
         :root {
-            --primary: #4f46e5;
-            --primary-hover: #4338ca;
-            --primary-light: #e0e7ff;
+            --primary: #2563eb;
+            --primary-hover: #1d4ed8;
+            --primary-soft: #dbeafe;
+            --sky: #0284c7;
+            --sky-soft: #e0f2fe;
+            --cyan: #0ea5e9;
             --success: #10b981;
-            --success-light: #d1fae5;
+            --success-soft: #d1fae5;
             --warning: #f59e0b;
-            --warning-light: #fef3c7;
+            --warning-soft: #fef3c7;
             --danger: #ef4444;
-            --danger-light: #fee2e2;
+            --danger-soft: #fee2e2;
             --dark: #0f172a;
             --muted: #64748b;
-            --bg-body: #f8fafc;
-            --card-border: #e2e8f0;
+            --bg-body: #f0f6ff;
+            --border: #dbeafe;
         }
-
+        * { box-sizing: border-box; }
         body {
             font-family: 'Inter', sans-serif;
-            background-color: var(--bg-body);
+            background: var(--bg-body);
             color: var(--dark);
+            margin: 0;
             overflow-x: hidden;
         }
-
-        h1, h2, h3, h4, h5, h6, .navbar-brand {
+        h1,h2,h3,h4,h5,h6,.brand-title {
             font-family: 'Plus Jakarta Sans', sans-serif;
             font-weight: 700;
         }
 
-        /* Layout Structure */
-        .wrapper {
-            display: flex;
-            width: 100%;
-            align-items: stretch;
-            min-height: 100vh;
-        }
-
-        /* Floating Sidebar */
+        /* Sidebar */
+        .app-shell { display: flex; min-height: 100vh; }
         #sidebar {
-            min-width: 240px;
-            max-width: 240px;
+            width: 248px;
             background: #ffffff;
-            color: var(--dark);
-            transition: all 0.3s;
-            border-right: 1px solid #e2e8f0;
+            border-right: 1px solid var(--border);
+            position: fixed;
+            top: 0; bottom: 0; left: 0;
             display: flex;
             flex-direction: column;
-            justify-content: space-between;
-            position: fixed;
-            top: 0;
-            bottom: 0;
-            z-index: 1000;
+            z-index: 1040;
+            transition: transform 0.25s ease;
         }
-
-        #content {
-            width: calc(100% - 240px);
-            margin-left: 240px;
-            min-height: 100vh;
-            transition: all 0.3s;
-            padding: 24px;
-        }
-
-        .sidebar-header {
-            padding: 20px;
-            border-bottom: 1px solid #f1f5f9;
+        .sidebar-brand {
+            padding: 18px 20px;
+            border-bottom: 1px solid #eff6ff;
             display: flex;
             align-items: center;
+            gap: 12px;
         }
-
-        .sidebar-menu {
-            padding: 15px 10px;
-            flex-grow: 1;
+        .brand-logo {
+            width: 40px; height: 40px;
+            border-radius: 12px;
+            background: linear-gradient(135deg, #2563eb, #0ea5e9);
+            color: #fff;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 20px;
+            box-shadow: 0 6px 16px rgba(37, 99, 235, 0.25);
+        }
+        .sidebar-nav {
+            padding: 14px 12px;
+            flex: 1;
             overflow-y: auto;
         }
-
-        .sidebar-menu .nav-link {
-            display: flex;
-            align-items: center;
-            padding: 10px 14px;
-            font-size: 13px;
-            font-weight: 600;
-            color: #64748b;
-            border-radius: 8px;
-            margin-bottom: 6px;
-            transition: all 0.2s ease;
-            font-family: 'Plus Jakarta Sans', sans-serif;
+        .nav-section-label {
+            font-size: 10.5px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.7px;
+            color: #94a3b8;
+            padding: 10px 12px 6px;
         }
-
-        .sidebar-menu .nav-link i {
-            font-size: 16px;
-            margin-right: 10px;
-            transition: transform 0.2s ease;
-        }
-
-        .sidebar-menu .nav-link:hover {
-            background-color: #f8fafc;
-            color: var(--primary);
-        }
-
-        .sidebar-menu .nav-link:hover i {
-            transform: translateX(3px);
-        }
-
-        .sidebar-menu .nav-link.active {
-            background-color: var(--primary-light);
-            color: var(--primary);
-            position: relative;
-        }
-
-        .sidebar-menu .nav-link.active::after {
-            content: '';
-            position: absolute;
-            left: 0;
-            top: 20%;
-            height: 60%;
-            width: 3px;
-            background-color: var(--primary);
-            border-radius: 0 3px 3px 0;
-        }
-
-        .sidebar-footer {
-            padding: 15px;
-            border-top: 1px solid #f1f5f9;
+        .sidebar-nav .nav-link {
             display: flex;
             align-items: center;
             gap: 10px;
+            padding: 10px 14px;
+            border-radius: 10px;
+            color: #475569;
+            font-family: 'Plus Jakarta Sans', sans-serif;
+            font-size: 13.5px;
+            font-weight: 600;
+            margin-bottom: 4px;
+            cursor: pointer;
+            transition: all 0.18s;
+            text-decoration: none;
         }
-
-        .avatar-mock {
-            width: 36px;
-            height: 36px;
-            border-radius: 50%;
-            background-color: var(--primary-light);
+        .sidebar-nav .nav-link:hover {
+            background: #eff6ff;
             color: var(--primary);
+        }
+        .sidebar-nav .nav-link.active {
+            background: linear-gradient(135deg, #2563eb, #0284c7);
+            color: #ffffff;
+            box-shadow: 0 6px 14px rgba(37, 99, 235, 0.22);
+        }
+        .sidebar-footer {
+            padding: 14px 16px;
+            border-top: 1px solid #eff6ff;
             display: flex;
             align-items: center;
-            justify-content: center;
-            font-weight: 700;
-            font-size: 13px;
+            justify-content: space-between;
+            gap: 8px;
         }
 
-        /* Mobile Header */
-        .mobile-header {
+        /* Main Area */
+        #main {
+            flex: 1;
+            margin-left: 248px;
+            padding: 22px 24px 40px;
+            min-width: 0;
+        }
+        .mobile-topbar {
             display: none;
-            background-color: #ffffff;
-            border-bottom: 1px solid #e2e8f0;
+            background: #ffffff;
+            border-bottom: 1px solid var(--border);
+            padding: 12px 16px;
             position: sticky;
             top: 0;
-            z-index: 998;
-        }
-
-        /* Top Header Area */
-        .page-header {
-            display: flex;
+            z-index: 1020;
+            align-items: center;
             justify-content: space-between;
-            align-items: center;
-            margin-bottom: 24px;
-            gap: 15px;
-            flex-wrap: wrap;
         }
-
-        .header-title h4 {
-            margin-bottom: 2px;
-            color: var(--dark);
-            font-size: 20px;
-        }
-
-        .header-title p {
-            font-size: 13px;
-            color: var(--muted);
-            margin: 0;
-        }
-
-        /* Cards & Widgets */
-        .card {
-            border: 1px solid var(--card-border);
-            border-radius: 12px;
-            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.01);
-            background: #ffffff;
-            padding: 16px !important;
-            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-        }
-
-        .card:hover {
-            box-shadow: 0 8px 20px rgba(15, 23, 42, 0.03);
-            transform: translateY(-1px);
-        }
-
-        .metric-icon-box {
-            width: 40px;
-            height: 40px;
-            border-radius: 10px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 18px;
-        }
-
-        .bg-primary-soft { background-color: var(--primary-light); color: var(--primary); }
-        .bg-success-soft { background-color: var(--success-light); color: var(--success); }
-        .bg-info-soft { background-color: #e0f2fe; color: #0284c7; }
-        .bg-warning-soft { background-color: var(--warning-light); color: var(--warning); }
-        .bg-danger-soft { background-color: var(--danger-light); color: var(--danger); }
-        
-        .plan-badge-small {
-            background-color: #f1f5f9;
-            color: #475569;
-            padding: 2px 8px;
-            border-radius: 12px;
-            font-size: 10px;
-            font-weight: 700;
-            display: inline-flex;
-            align-items: center;
-            border: 1px solid #e2e8f0;
-            letter-spacing: 0.3px;
-        }
-        .plan-badge-pro {
-            background-color: #e0e7ff;
-            color: #4f46e5;
-            padding: 2px 8px;
-            border-radius: 12px;
-            font-size: 10px;
-            font-weight: 700;
-            display: inline-flex;
-            align-items: center;
-            border: 1px solid #c7d2fe;
-            letter-spacing: 0.3px;
-        }
-
-        .progress {
-            background-color: #f1f5f9;
-            border-radius: 6px;
-            overflow: hidden;
-        }
-
-        /* Pill System Status Indicators */
-        .sys-pill {
-            padding: 6px 12px;
-            border-radius: 20px;
-            font-size: 12px;
-            font-weight: 600;
-            background: #ffffff;
-            border: 1px solid #e2e8f0;
-            display: inline-flex;
-            align-items: center;
-        }
-
-        .pulse-dot {
-            width: 8px;
-            height: 8px;
-            border-radius: 50%;
-            margin-right: 6px;
-            display: inline-block;
-        }
-
-        .pulse-online {
-            background-color: var(--success);
-            animation: pulse-green 2s infinite;
-        }
-
-        .pulse-offline {
-            background-color: var(--danger);
-            animation: pulse-red 2s infinite;
-        }
-
-        @keyframes pulse-green {
-            0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7); }
-            70% { transform: scale(1); box-shadow: 0 0 0 5px rgba(16, 185, 129, 0); }
-            100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
-        }
-
-        @keyframes pulse-red {
-            0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7); }
-            70% { transform: scale(1); box-shadow: 0 0 0 5px rgba(239, 68, 68, 0); }
-            100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
-        }
-
-        /* macOS Console Log Window */
-        .terminal-window {
-            background-color: #0f172a;
-            border-radius: 10px;
-            border: 1px solid #1e293b;
-            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.08);
-            overflow: hidden;
-            display: flex;
-            flex-direction: column;
-        }
-
-        .terminal-header {
-            background-color: #1e293b;
-            padding: 10px 14px;
-            display: flex;
-            align-items: center;
-            border-bottom: 1px solid #334155;
-        }
-
-        .terminal-buttons {
-            display: flex;
-            gap: 6px;
-            margin-right: 12px;
-        }
-
-        .t-btn {
-            width: 10px;
-            height: 10px;
-            border-radius: 50%;
-        }
-        .tb-close { background-color: #ef4444; }
-        .tb-minimize { background-color: #f59e0b; }
-        .tb-expand { background-color: #10b981; }
-
-        .terminal-title {
-            color: #94a3b8;
-            font-size: 12px;
-            font-weight: 500;
-            font-family: 'Fira Code', monospace;
-        }
-
-        .logs-console {
-            background-color: #0f172a;
-            color: #f1f5f9;
-            font-family: 'Fira Code', monospace;
-            font-size: 12px;
-            padding: 15px;
-            height: 380px;
-            overflow-y: auto;
-        }
-
-        /* Beautiful Tables */
-        .table>:not(caption)>*>* {
-            padding: 12px 16px;
-            border-bottom-color: #f1f5f9;
-        }
-        .table th {
-            font-family: 'Plus Jakarta Sans', sans-serif;
-            font-weight: 700;
-            font-size: 12px;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-            color: #64748b;
-            background-color: #f8fafc;
-        }
-        .table td {
-            font-size: 13px;
-        }
-        
-        .client-online-badge {
-            background-color: #d1fae5;
-            color: #065f46;
-            padding: 2px 8px;
-            border-radius: 12px;
-            font-size: 10px;
-            font-weight: 600;
-            display: inline-flex;
-            align-items: center;
-        }
-
-        .client-offline-badge {
-            background-color: #f3f4f6;
-            color: #374151;
-            padding: 2px 8px;
-            border-radius: 12px;
-            font-size: 10px;
-            font-weight: 600;
-            display: inline-flex;
-            align-items: center;
-        }
-
-        .btn-action-round {
-            width: 28px;
-            height: 28px;
-            border-radius: 6px;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            border: 1px solid #e2e8f0;
-            background-color: #ffffff;
-            color: #64748b;
-            transition: all 0.2s;
-            margin-right: 2px;
-            font-size: 12px;
-        }
-
-        .btn-action-round:hover {
-            color: var(--primary);
-            border-color: var(--primary);
-            background-color: var(--primary-light);
-        }
-        .btn-action-round.btn-delete:hover {
-            color: var(--danger);
-            border-color: var(--danger);
-            background-color: var(--danger-light);
-        }
-
-        /* Suggestions Board */
-        .suggestion-card {
-            border-left: 4px solid var(--primary) !important;
-        }
-        .fs-7 { font-size: 13px !important; }
-        .fs-8 { font-size: 11.5px !important; }
-        .fs-9 { font-size: 10px !important; }
-        .btn-primary-soft {
-            background-color: var(--primary-light);
-            color: var(--primary);
-            font-weight: 600;
-        }
-        .btn-primary-soft:hover {
-            background-color: var(--primary);
-            color: #ffffff;
-        }
-        
-        /* Form Styling */
-        .form-control, .form-select {
-            border-radius: 8px;
-            padding: 8px 12px;
-            border: 1px solid #cbd5e1;
-            font-size: 13px;
-        }
-        .form-control:focus, .form-select:focus {
-            border-color: var(--primary);
-            box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.12);
-        }
-
-        .btn-primary {
-            background-color: var(--primary);
-            border-color: var(--primary);
-            font-weight: 600;
-            border-radius: 8px;
-            padding: 8px 16px;
-            font-size: 13px;
-        }
-        .btn-primary:hover {
-            background-color: var(--primary-hover);
-            border-color: var(--primary-hover);
-        }
-
-        /* Responsive Breakpoints */
-        @media (max-width: 991.98px) {
-            #sidebar {
-                margin-left: -240px;
-                position: fixed;
-                top: 0;
-                bottom: 0;
-                z-index: 1001;
-                box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
-            }
-            #sidebar.active {
-                margin-left: 0;
-            }
-            #content {
-                width: 100%;
-                margin-left: 0;
-                padding: 16px;
-            }
-            .mobile-header {
-                display: flex !important;
-                align-items: center;
-                justify-content: space-between;
-                padding: 12px 16px;
-                background-color: #ffffff;
-                border-bottom: 1px solid #e2e8f0;
-                position: sticky;
-                top: 0;
-                z-index: 999;
-            }
-            .page-header {
-                flex-direction: column;
-                align-items: flex-start;
-                gap: 12px;
-                margin-bottom: 20px;
-            }
-            .page-header .d-flex {
-                width: 100%;
-                justify-content: flex-start;
-                flex-wrap: wrap;
-                gap: 8px;
-            }
-            .sys-pill {
-                padding: 5px 10px;
-                font-size: 11px;
-            }
-        }
-
-        /* Overlay Scrim for Mobile when sidebar is active */
-        .sidebar-overlay {
+        .sidebar-backdrop {
             display: none;
             position: fixed;
-            top: 0;
-            left: 0;
-            width: 100vw;
-            height: 100vh;
-            background: rgba(15, 23, 42, 0.4);
-            z-index: 1000;
-            backdrop-filter: blur(2px);
+            inset: 0;
+            background: rgba(15, 23, 42, 0.45);
+            z-index: 1035;
         }
-        .sidebar-overlay.active {
-            display: block;
+        .sidebar-backdrop.show { display: block; }
+
+        /* Cards & Badges */
+        .card-panel {
+            background: #ffffff;
+            border: 1px solid var(--border);
+            border-radius: 14px;
+            padding: 18px;
+            box-shadow: 0 4px 16px rgba(37, 99, 235, 0.04);
+        }
+        .kpi-card {
+            background: #ffffff;
+            border: 1px solid var(--border);
+            border-radius: 14px;
+            padding: 16px 18px;
+            box-shadow: 0 4px 16px rgba(37, 99, 235, 0.04);
+            height: 100%;
+        }
+        .kpi-icon {
+            width: 42px; height: 42px;
+            border-radius: 12px;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 19px;
+            flex-shrink: 0;
+        }
+        .bg-blue-soft { background: var(--primary-soft); color: var(--primary); }
+        .bg-sky-soft { background: var(--sky-soft); color: var(--sky); }
+        .bg-green-soft { background: var(--success-soft); color: var(--success); }
+        .bg-amber-soft { background: var(--warning-soft); color: var(--warning); }
+        .bg-red-soft { background: var(--danger-soft); color: var(--danger); }
+
+        .btn-blue {
+            background: linear-gradient(135deg, #2563eb, #0284c7);
+            border: none;
+            color: #fff;
+            font-weight: 600;
+            border-radius: 10px;
+        }
+        .btn-blue:hover {
+            background: linear-gradient(135deg, #1d4ed8, #0369a1);
+            color: #fff;
+        }
+        .btn-outline-blue {
+            border: 1.5px solid #93c5fd;
+            color: var(--primary);
+            background: #eff6ff;
+            font-weight: 600;
+            border-radius: 10px;
+        }
+        .btn-outline-blue:hover {
+            background: var(--primary);
+            border-color: var(--primary);
+            color: #fff;
+        }
+        .status-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 4px 10px;
+            border-radius: 999px;
+            font-size: 12px;
+            font-weight: 600;
+        }
+        .pill-online { background: var(--success-soft); color: #047857; }
+        .pill-offline { background: var(--danger-soft); color: #b91c1c; }
+        .pill-blue { background: var(--primary-soft); color: #1d4ed8; }
+        .pill-sky { background: var(--sky-soft); color: #0369a1; }
+        .pill-gray { background: #f1f5f9; color: #475569; }
+
+        .chart-box {
+            position: relative;
+            height: 260px;
+            width: 100%;
+        }
+        .chart-box-tall {
+            position: relative;
+            height: 310px;
+            width: 100%;
         }
 
-        /* Animasi Transisi Tab */
-        .tab-pane {
-            animation: fadeIn 0.4s ease;
+        /* Table */
+        .table thead th {
+            font-family: 'Plus Jakarta Sans', sans-serif;
+            font-size: 11.5px;
+            text-transform: uppercase;
+            letter-spacing: 0.4px;
+            color: var(--muted);
+            background: #f8fbff;
+            border-bottom: 1px solid var(--border);
+            white-space: nowrap;
+        }
+        .table tbody td {
+            vertical-align: middle;
+            font-size: 13.5px;
+            border-color: #eff6ff;
+        }
+        .table-hover tbody tr:hover {
+            background: #f8fbff;
         }
 
-        @keyframes fadeIn {
-            from { opacity: 0; transform: translateY(6px); }
-            to { opacity: 1; transform: translateY(0); }
+        /* Console Terminal */
+        .terminal-box {
+            background: #0b192c;
+            color: #dbeafe;
+            font-family: 'Fira Code', monospace;
+            font-size: 12px;
+            line-height: 1.55;
+            border-radius: 12px;
+            padding: 14px;
+            height: 460px;
+            overflow-y: auto;
+            border: 1px solid #1e3a5f;
+        }
+        .log-line { word-break: break-word; padding: 2px 0; border-bottom: 1px solid rgba(56, 189, 248, 0.08); }
+        .log-err { color: #fca5a5; }
+        .log-warn { color: #fde68a; }
+        .log-info { color: #7dd3fc; }
+
+        .tab-pane-custom { display: none; }
+        .tab-pane-custom.active { display: block; }
+
+        .toast-container-fixed {
+            position: fixed;
+            bottom: 20px;
+            right: 20px;
+            z-index: 2000;
+            max-width: 360px;
         }
 
-        /* Prevent Auto-Zoom on mobile devices when input is focused */
-        @media (max-width: 767.98px) {
-            .form-control, 
-            .form-control-sm,
-            .form-select, 
-            .form-select-sm,
-            textarea,
-            input {
-                font-size: 16px !important;
-            }
+        @media (max-width: 991.98px) {
+            #sidebar { transform: translateX(-100%); }
+            #sidebar.open { transform: translateX(0); }
+            #main { margin-left: 0; padding: 14px 12px 32px; }
+            .mobile-topbar { display: flex; }
         }
     </style>
 </head>
 <body>
 
-<!-- Sidebar Overlay for Mobile -->
-<div class="sidebar-overlay" id="sidebar-overlay"></div>
-
-<!-- Mobile Header -->
-<div class="mobile-header">
-    <div class="d-flex align-items-center">
-        <button class="btn btn-link text-dark p-0 me-3" id="sidebarCollapse">
-            <i class="bi bi-list fs-3"></i>
-        </button>
-        <i class="bi bi-cpu-fill text-primary fs-4 me-2"></i>
-        <span class="fs-6 fw-bold">Cilik Smallbot</span>
+<!-- Mobile Topbar -->
+<div class="mobile-topbar">
+    <div class="d-flex align-items-center gap-2">
+        <button class="btn btn-outline-blue btn-sm px-2 py-1" onclick="toggleSidebar()"><i class="bi bi-list fs-5"></i></button>
+        <span class="brand-title text-primary fs-6">Cilik Admin Portal</span>
     </div>
-    <div class="avatar-mock" style="width: 32px; height: 32px; font-size: 12px;">AD</div>
+    <button class="btn btn-blue btn-sm" onclick="refreshAll()"><i class="bi bi-arrow-clockwise"></i></button>
 </div>
+<div id="sidebarBackdrop" class="sidebar-backdrop" onclick="toggleSidebar(false)"></div>
 
-<div class="wrapper">
-    <!-- ==================== SIDEBAR ==================== -->
-    <nav id="sidebar">
-        <div class="sidebar-header">
-            <i class="bi bi-cpu-fill text-primary fs-4 me-2"></i>
-            <span class="fs-5 fw-bold" style="letter-spacing: -0.5px;">Cilik Smallbot</span>
-        </div>
-        <div class="sidebar-menu">
-            <div class="nav flex-column nav-pills" id="v-pills-tab" role="tablist" aria-orientation="vertical">
-                <button class="nav-link active text-start" id="tab-overview" data-bs-toggle="pill" data-bs-target="#pane-overview" type="button" role="tab"><i class="bi bi-grid-1x2-fill"></i>Overview</button>
-                <button class="nav-link text-start" id="tab-clients" data-bs-toggle="pill" data-bs-target="#pane-clients" type="button" role="tab"><i class="bi bi-people-fill"></i>Userbots</button>
-                <button class="nav-link text-start" id="tab-logs" data-bs-toggle="pill" data-bs-target="#pane-logs" type="button" role="tab"><i class="bi bi-terminal-fill"></i>Live Logs</button>
-                <button class="nav-link text-start" id="tab-suggestions" data-bs-toggle="pill" data-bs-target="#pane-suggestions" type="button" role="tab"><i class="bi bi-chat-quote-fill"></i>Suggestions</button>
-                <button class="nav-link text-start" id="tab-broadcast" data-bs-toggle="pill" data-bs-target="#pane-broadcast" type="button" role="tab"><i class="bi bi-megaphone-fill"></i>Broadcast</button>
+<div class="app-shell">
+    <!-- Sidebar -->
+    <aside id="sidebar">
+        <div>
+            <div class="sidebar-brand">
+                <div class="brand-logo"><i class="bi bi-cpu-fill"></i></div>
+                <div>
+                    <div class="brand-title text-dark" style="font-size:15px;">Cilik Admin</div>
+                    <div class="text-muted" style="font-size:11px;">Control &amp; Monitoring</div>
+                </div>
             </div>
+            <nav class="sidebar-nav">
+                <div class="nav-section-label">Utama</div>
+                <a class="nav-link active" data-tab="overview" onclick="switchTab('overview')"><i class="bi bi-grid-1x2-fill"></i> Overview</a>
+                <a class="nav-link" data-tab="analytics" onclick="switchTab('analytics')"><i class="bi bi-pie-chart-fill"></i> Grafik &amp; Analitik</a>
+
+                <div class="nav-section-label">Manajemen</div>
+                <a class="nav-link" data-tab="clients" onclick="switchTab('clients')"><i class="bi bi-people-fill"></i> Manajemen Client</a>
+                <a class="nav-link" data-tab="prem" onclick="switchTab('prem')"><i class="bi bi-patch-check-fill"></i> Akses Prem &amp; Revoked</a>
+                <a class="nav-link" data-tab="broadcast" onclick="switchTab('broadcast')"><i class="bi bi-megaphone-fill"></i> Broadcast &amp; DM</a>
+                <a class="nav-link" data-tab="suggestions" onclick="switchTab('suggestions')"><i class="bi bi-chat-left-dots-fill"></i> Kotak Saran</a>
+
+                <div class="nav-section-label">Sistem</div>
+                <a class="nav-link" data-tab="logs" onclick="switchTab('logs')"><i class="bi bi-terminal-fill"></i> Live Console</a>
+            </nav>
         </div>
         <div class="sidebar-footer">
-            <div class="avatar-mock">AD</div>
-            <div class="flex-grow-1">
-                <div class="fw-bold lh-sm text-truncate" style="font-size: 13px;">Administrator</div>
-                <div class="text-muted lh-sm text-truncate" id="user-role" style="font-size: 11px;">Cilik Web Admin</div>
+            <div class="d-flex align-items-center gap-2">
+                <div class="kpi-icon bg-blue-soft" style="width:34px;height:34px;font-size:15px;"><i class="bi bi-person-badge-fill"></i></div>
+                <div>
+                    <div class="fw-semibold" style="font-size:12.5px;">Owner</div>
+                    <div class="text-muted" style="font-size:11px;" id="sbUptime">Uptime: -</div>
+                </div>
             </div>
-            <button class="btn btn-link p-0 text-danger" id="btn-logout" title="Keluar"><i class="bi bi-box-arrow-right fs-5"></i></button>
+            <button class="btn btn-sm btn-outline-danger rounded-3" title="Keluar" onclick="logout()"><i class="bi bi-box-arrow-right"></i></button>
         </div>
-    </nav>
+    </aside>
 
-    <!-- ==================== MAIN CONTENT AREA ==================== -->
-    <div id="content">
-        <!-- Top header row -->
-        <div class="page-header">
-            <div class="header-title">
-                <h4 id="header-greeting">Selamat Datang, Admin 👋</h4>
+    <!-- Main Content -->
+    <main id="main">
+        <!-- Header -->
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+            <div>
+                <h4 class="mb-0" id="pageTitle">Overview Server &amp; Userbot</h4>
+                <div class="text-muted" style="font-size:12.5px;" id="pageSubtitle">Monitoring real-time client, resource VPS, dan layanan aktif</div>
             </div>
-            <!-- Dynamic Badges -->
-            <div class="d-flex gap-2 align-items-center">
-                <div class="sys-pill">
-                    <span class="pulse-dot pulse-online" id="db-status-dot"></span>
-                    <span>MongoDB: <strong id="db-status-text">Checking...</strong></span>
-                </div>
-                <div class="sys-pill">
-                    <span class="pulse-dot pulse-online" id="redis-status-dot"></span>
-                    <span>Redis: <strong id="redis-status-text">Checking...</strong></span>
-                </div>
+            <div class="d-flex align-items-center gap-2 flex-wrap">
+                <button class="btn btn-outline-blue btn-sm" onclick="openActivateModal()"><i class="bi bi-person-plus-fill me-1"></i> Aktivasi Paket</button>
+                <button class="btn btn-blue btn-sm" onclick="refreshAll()"><i class="bi bi-arrow-clockwise me-1"></i> Refresh</button>
             </div>
         </div>
 
-        <div class="tab-content" id="v-pills-tabContent">
-            
-            <!-- ==================== TAB OVERVIEW ==================== -->
-            <div class="tab-pane fade show active" id="pane-overview" role="tabpanel">
-                <!-- Metrics Grid -->
-                <div class="row g-3 mb-4">
-                    <div class="col-12 col-sm-6 col-lg-3">
-                        <div class="card p-3">
-                            <div class="d-flex justify-content-between align-items-center mb-2">
-                                <span class="text-muted fw-semibold fs-7">CPU Server</span>
-                                <div class="metric-icon-box bg-primary-soft">
-                                    <i class="bi bi-cpu"></i>
-                                </div>
+        <!-- ==================== TAB 1: OVERVIEW ==================== -->
+        <section id="tab-overview" class="tab-pane-custom active">
+            <!-- KPI Row -->
+            <div class="row g-3 mb-3">
+                <div class="col-6 col-xl-3">
+                    <div class="kpi-card">
+                        <div class="d-flex justify-content-between align-items-start mb-2">
+                            <div>
+                                <div class="text-muted small fw-semibold">Client Online</div>
+                                <div class="fs-4 fw-bold text-primary" id="kpiClients">0 / 0</div>
                             </div>
-                            <h4 class="mb-2 fw-bold" id="stat-cpu">0%</h4>
-                            <div class="progress" style="height: 5px;">
-                                <div class="progress-bar" id="bar-cpu" style="width: 0%"></div>
-                            </div>
+                            <div class="kpi-icon bg-blue-soft"><i class="bi bi-robot"></i></div>
                         </div>
+                        <div class="small text-muted">Prem: <b id="kpiPrem">0</b> • Revoked: <b id="kpiRevoked">0</b></div>
                     </div>
-                    <div class="col-12 col-sm-6 col-lg-3">
-                        <div class="card p-3">
-                            <div class="d-flex justify-content-between align-items-center mb-2">
-                                <span class="text-muted fw-semibold fs-7">RAM Server</span>
-                                <div class="metric-icon-box bg-success-soft">
-                                    <i class="bi bi-memory"></i>
-                                </div>
+                </div>
+                <div class="col-6 col-xl-3">
+                    <div class="kpi-card">
+                        <div class="d-flex justify-content-between align-items-start mb-2">
+                            <div>
+                                <div class="text-muted small fw-semibold">RAM VPS</div>
+                                <div class="fs-4 fw-bold text-dark" id="kpiRam">0%</div>
                             </div>
-                            <h4 class="mb-2 fw-bold" id="stat-ram">0 / 0 GB</h4>
-                            <div class="progress" style="height: 5px;">
-                                <div class="progress-bar bg-success" id="bar-ram" style="width: 0%"></div>
-                            </div>
+                            <div class="kpi-icon bg-sky-soft"><i class="bi bi-memory"></i></div>
                         </div>
+                        <div class="progress mb-1" style="height:6px;"><div id="barRam" class="progress-bar bg-primary" style="width:0%"></div></div>
+                        <div class="small text-muted" id="kpiRamDetail">0 / 0 GB • Bot: 0 MB</div>
                     </div>
-                    <div class="col-12 col-sm-6 col-lg-3">
-                        <div class="card p-3">
-                            <div class="d-flex justify-content-between align-items-center mb-2">
-                                <span class="text-muted fw-semibold fs-7">Active Client Bots</span>
-                                <div class="metric-icon-box bg-info-soft">
-                                    <i class="bi bi-robot"></i>
-                                </div>
+                </div>
+                <div class="col-6 col-xl-3">
+                    <div class="kpi-card">
+                        <div class="d-flex justify-content-between align-items-start mb-2">
+                            <div>
+                                <div class="text-muted small fw-semibold">CPU Load</div>
+                                <div class="fs-4 fw-bold text-dark" id="kpiCpu">0%</div>
                             </div>
-                            <h4 class="mb-0 mt-1 fw-bold" id="stat-clients">0 / 0</h4>
+                            <div class="kpi-icon bg-green-soft"><i class="bi bi-cpu"></i></div>
                         </div>
+                        <div class="progress mb-1" style="height:6px;"><div id="barCpu" class="progress-bar bg-info" style="width:0%"></div></div>
+                        <div class="small text-muted" id="kpiCpuDetail">0 vCPU • Load: -</div>
                     </div>
-                    <div class="col-12 col-sm-6 col-lg-3">
-                        <div class="card p-3">
-                            <div class="d-flex justify-content-between align-items-center mb-2">
-                                <span class="text-muted fw-semibold fs-7">Active Worker Nodes</span>
-                                <div class="metric-icon-box bg-warning-soft">
-                                    <i class="bi bi-diagram-3"></i>
+                </div>
+                <div class="col-6 col-xl-3">
+                    <div class="kpi-card">
+                        <div class="d-flex justify-content-between align-items-start mb-2">
+                            <div>
+                                <div class="text-muted small fw-semibold">Disk (/)</div>
+                                <div class="fs-4 fw-bold text-dark" id="kpiDisk">0%</div>
+                            </div>
+                            <div class="kpi-icon bg-amber-soft"><i class="bi bi-hdd-fill"></i></div>
+                        </div>
+                        <div class="progress mb-1" style="height:6px;"><div id="barDisk" class="progress-bar bg-primary" style="width:0%"></div></div>
+                        <div class="small text-muted" id="kpiDiskDetail">0 / 0 GB • Sisa: 0 GB</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Service Health + Quick Actions -->
+            <div class="row g-3 mb-3">
+                <div class="col-lg-7">
+                    <div class="card-panel h-100">
+                        <div class="d-flex justify-content-between align-items-center mb-3">
+                            <h6 class="mb-0"><i class="bi bi-activity text-primary me-1"></i> Status Layanan &amp; Server</h6>
+                            <span class="badge bg-primary-subtle text-primary rounded-pill" id="sysOs">-</span>
+                        </div>
+                        <div class="d-flex flex-wrap gap-2 mb-3">
+                            <span class="status-pill pill-gray" id="pillMongo"><i class="bi bi-database"></i> MongoDB: -</span>
+                            <span class="status-pill pill-gray" id="pillRedis"><i class="bi bi-lightning-charge"></i> Redis: -</span>
+                            <span class="status-pill pill-gray" id="pillVc"><i class="bi bi-mic-fill"></i> VC Sidecar: -</span>
+                            <span class="status-pill pill-blue" id="pillCalls"><i class="bi bi-telephone-fill"></i> VC Call: 0</span>
+                        </div>
+                        <div class="row g-2 small">
+                            <div class="col-sm-6">
+                                <div class="p-2 rounded-3" style="background:#f8fbff;border:1px solid #dbeafe;">
+                                    <div class="text-muted">Uptime Bot</div>
+                                    <div class="fw-bold text-dark" id="ovBotUptime">-</div>
                                 </div>
                             </div>
-                            <h4 class="mb-0 mt-1 fw-bold" id="stat-workers">0</h4>
+                            <div class="col-sm-6">
+                                <div class="p-2 rounded-3" style="background:#f8fbff;border:1px solid #dbeafe;">
+                                    <div class="text-muted">Uptime VPS</div>
+                                    <div class="fw-bold text-dark" id="ovHostUptime">-</div>
+                                </div>
+                            </div>
+                            <div class="col-12">
+                                <div class="p-2 rounded-3 d-flex justify-content-between align-items-center gap-2" style="background:#f8fbff;border:1px solid #dbeafe;">
+                                    <div class="text-truncate">
+                                        <span class="text-muted">Portal URL: </span>
+                                        <code id="ovTunnelUrl">-</code>
+                                    </div>
+                                    <button class="btn btn-sm btn-outline-blue py-0 px-2" onclick="copyTunnelUrl()"><i class="bi bi-clipboard"></i></button>
+                                </div>
+                            </div>
                         </div>
                     </div>
                 </div>
-
-                <!-- Charts Grid Row -->
-                <div class="row g-3 mb-4">
-                    <!-- Top Commands (Bar) -->
-                    <div class="col-12 col-md-6 col-lg-3">
-                        <div class="card p-3 h-100">
-                            <h6 class="mb-3 fw-bold text-muted text-center" style="font-size: 12px; text-transform: uppercase;">Top Commands (Bar)</h6>
-                            <div style="position: relative; height:200px;">
-                                <canvas id="commandsChart"></canvas>
-                            </div>
-                        </div>
-                    </div>
-                    <!-- Top Commands (Pie) -->
-                    <div class="col-12 col-md-6 col-lg-3">
-                        <div class="card p-3 h-100">
-                            <h6 class="mb-3 fw-bold text-muted text-center" style="font-size: 12px; text-transform: uppercase;">Top Commands (Pie)</h6>
-                            <div style="position: relative; height:200px;">
-                                <canvas id="commandsPieChart"></canvas>
-                            </div>
-                        </div>
-                    </div>
-                    <!-- Plan Comparison (Bar) -->
-                    <div class="col-12 col-md-6 col-lg-3">
-                        <div class="card p-3 h-100">
-                            <h6 class="mb-3 fw-bold text-muted text-center" style="font-size: 12px; text-transform: uppercase;">Plans Comparison (Bar)</h6>
-                            <div style="position: relative; height:200px;">
-                                <canvas id="plansBarChart"></canvas>
-                            </div>
-                        </div>
-                    </div>
-                    <!-- Plan Comparison (Pie/Doughnut) -->
-                    <div class="col-12 col-md-6 col-lg-3">
-                        <div class="card p-3 h-100">
-                            <h6 class="mb-3 fw-bold text-muted text-center" style="font-size: 12px; text-transform: uppercase;">Plans Comparison (Pie)</h6>
-                            <div style="position: relative; height:200px;">
-                                <canvas id="plansPieChart"></canvas>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- System Info Row -->
-                <div class="row mb-4">
-                    <div class="col-12">
-                        <div class="card p-3">
-                            <h6 class="mb-3 fw-bold text-muted" style="font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px;">System Information</h6>
-                            <div class="row g-2 text-center text-md-start">
-                                <div class="col-12 col-md-3 fs-7">
-                                    <span class="text-muted"><i class="bi bi-hdd-fill me-1"></i>Disk Storage:</span> 
-                                    <strong id="sys-disk" class="ms-1">0 GB / 0 GB</strong>
-                                </div>
-                                <div class="col-12 col-md-3 fs-7">
-                                    <span class="text-muted"><i class="bi bi-clock-fill me-1"></i>Web Uptime:</span> 
-                                    <strong id="web-uptime" class="text-primary ms-1">Loading...</strong>
-                                </div>
-                                <div class="col-12 col-md-3 fs-7">
-                                    <span class="text-muted"><i class="bi bi-cpu-fill me-1"></i>System OS:</span> 
-                                    <strong id="sys-os" class="ms-1">Loading...</strong>
-                                </div>
-                                <div class="col-12 col-md-3 fs-7">
-                                    <span class="text-muted"><i class="bi bi-filetype-py me-1"></i>Python Version:</span> 
-                                    <strong id="sys-py" class="ms-1">Loading...</strong>
-                                </div>
-                            </div>
+                <div class="col-lg-5">
+                    <div class="card-panel h-100">
+                        <h6 class="mb-3"><i class="bi bi-lightning-fill text-primary me-1"></i> Aksi Cepat Admin</h6>
+                        <div class="d-grid gap-2">
+                            <button class="btn btn-blue btn-sm text-start py-2 px-3" onclick="openActivateModal()">
+                                <i class="bi bi-person-check-fill me-2"></i> Aktivasi Paket User (Small / SmallPro)
+                            </button>
+                            <button class="btn btn-outline-blue btn-sm text-start py-2 px-3" onclick="bulkRestart('offline')">
+                                <i class="bi bi-play-circle-fill me-2"></i> Start Semua Client yang Offline
+                            </button>
+                            <button class="btn btn-outline-blue btn-sm text-start py-2 px-3" onclick="bulkRestart('all')">
+                                <i class="bi bi-arrow-repeat me-2"></i> Restart Seluruh Client Userbot
+                            </button>
+                            <button class="btn btn-outline-blue btn-sm text-start py-2 px-3" onclick="switchTab('analytics')">
+                                <i class="bi bi-pie-chart-fill me-2"></i> Buka Halaman Grafik Lingkaran &amp; Batang
+                            </button>
                         </div>
                     </div>
                 </div>
             </div>
 
-            <!-- ==================== TAB USERBOTS ==================== -->
-            <div class="tab-pane fade" id="pane-clients" role="tabpanel">
-                <div class="card p-3">
-                    <div class="d-flex justify-content-between align-items-center flex-wrap gap-3 mb-3">
-                        <h6 class="mb-0 fw-bold text-muted">Daftar Akun Userbot</h6>
-                        <div class="d-flex gap-2 align-items-center w-100 w-sm-auto justify-content-end">
-                            <input type="text" class="form-control form-control-sm flex-grow-1 flex-sm-grow-0" id="search-clients" placeholder="Cari User ID..." style="max-width: 180px; min-width: 120px;">
-                            <button class="btn btn-primary btn-sm px-3 text-nowrap" data-bs-toggle="modal" data-bs-target="#modalAddClient"><i class="bi bi-plus-lg me-1"></i>Tambah Akun</button>
-                        </div>
+            <!-- Overview Quick Charts -->
+            <div class="row g-3">
+                <div class="col-lg-5">
+                    <div class="card-panel">
+                        <h6 class="mb-3"><i class="bi bi-pie-chart-fill text-primary me-1"></i> Ringkasan Paket Userbot</h6>
+                        <div class="chart-box"><canvas id="ovChartPlan"></canvas></div>
                     </div>
-                    <div class="table-responsive">
-                        <table class="table align-middle">
-                            <thead>
-                                <tr>
-                                    <th>User ID</th>
-                                    <th class="d-none d-md-table-cell">API ID</th>
-                                    <th class="d-none d-md-table-cell">Plan</th>
-                                    <th class="d-none d-md-table-cell">Status</th>
-                                    <th class="d-none d-md-table-cell">Masa Aktif</th>
-                                    <th class="d-none d-md-table-cell">Worker Node</th>
-                                    <th class="text-end">Aksi Kontrol</th>
-                                </tr>
-                            </thead>
-                            <tbody id="clients-tbody">
-                                <tr>
-                                    <td colspan="7" class="text-center py-5 text-muted">Memuat data client...</td>
-                                </tr>
-                            </tbody>
-                        </table>
+                </div>
+                <div class="col-lg-7">
+                    <div class="card-panel">
+                        <h6 class="mb-3"><i class="bi bi-bar-chart-fill text-primary me-1"></i> Ringkasan Beban Server (%)</h6>
+                        <div class="chart-box"><canvas id="ovChartRes"></canvas></div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ==================== TAB 2: ANALYTICS & GRAFIK ==================== -->
+        <section id="tab-analytics" class="tab-pane-custom">
+            <div class="row g-3 mb-3">
+                <div class="col-md-6 col-xl-4">
+                    <div class="card-panel">
+                        <h6 class="mb-1"><i class="bi bi-pie-chart-fill text-primary me-1"></i> Distribusi Paket</h6>
+                        <div class="text-muted small mb-3">Perbandingan paket Small vs SmallPro (Diagram Lingkaran)</div>
+                        <div class="chart-box"><canvas id="chartPiePlan"></canvas></div>
+                    </div>
+                </div>
+                <div class="col-md-6 col-xl-4">
+                    <div class="card-panel">
+                        <h6 class="mb-1"><i class="bi bi-circle-half text-primary me-1"></i> Status Client</h6>
+                        <div class="text-muted small mb-3">Proporsi Client Online, Offline &amp; Revoked (Diagram Lingkaran)</div>
+                        <div class="chart-box"><canvas id="chartPieStatus"></canvas></div>
+                    </div>
+                </div>
+                <div class="col-md-12 col-xl-4">
+                    <div class="card-panel">
+                        <h6 class="mb-1"><i class="bi bi-disc-fill text-primary me-1"></i> Pemakaian RAM VPS</h6>
+                        <div class="text-muted small mb-3">RAM Terpakai vs Tersedia dalam GB (Diagram Lingkaran)</div>
+                        <div class="chart-box"><canvas id="chartPieRam"></canvas></div>
                     </div>
                 </div>
             </div>
 
-            <!-- ==================== TAB LIVE LOGS ==================== -->
-            <div class="tab-pane fade" id="pane-logs" role="tabpanel">
-                <div class="card p-4">
-                    <div class="d-flex justify-content-between align-items-center flex-wrap gap-3 mb-4">
-                        <h5 class="mb-0">Live Streaming Logs</h5>
-                        <div class="d-flex align-items-center gap-3">
-                            <div class="form-check form-switch mb-0">
-                                <input class="form-check-input" type="checkbox" id="autoscroll-logs" checked>
-                                <label class="form-check-label text-muted fs-7" for="autoscroll-logs">Auto-Scroll</label>
+            <div class="row g-3 mb-3">
+                <div class="col-lg-7">
+                    <div class="card-panel">
+                        <h6 class="mb-1"><i class="bi bi-bar-chart-steps text-primary me-1"></i> Top 10 Perintah Populer</h6>
+                        <div class="text-muted small mb-3">Perintah userbot yang paling sering digunakan (Diagram Batang)</div>
+                        <div class="chart-box-tall"><canvas id="chartBarCommands"></canvas></div>
+                    </div>
+                </div>
+                <div class="col-lg-5">
+                    <div class="card-panel">
+                        <h6 class="mb-1"><i class="bi bi-calendar2-range-fill text-primary me-1"></i> Sisa Masa Aktif Client</h6>
+                        <div class="text-muted small mb-3">Distribusi masa berlaku akun userbot (Diagram Batang)</div>
+                        <div class="chart-box-tall"><canvas id="chartBarExpiry"></canvas></div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="row g-3">
+                <div class="col-lg-5">
+                    <div class="card-panel">
+                        <h6 class="mb-1"><i class="bi bi-hdd-stack-fill text-primary me-1"></i> Pemakaian Disk (/)</h6>
+                        <div class="text-muted small mb-3">Disk Terpakai vs Tersedia dalam GB (Diagram Lingkaran)</div>
+                        <div class="chart-box"><canvas id="chartPieDisk"></canvas></div>
+                    </div>
+                </div>
+                <div class="col-lg-7">
+                    <div class="card-panel">
+                        <h6 class="mb-1"><i class="bi bi-speedometer2 text-primary me-1"></i> Perbandingan Beban Resource</h6>
+                        <div class="text-muted small mb-3">Persentase beban CPU, RAM, dan Disk saat ini (Diagram Batang)</div>
+                        <div class="chart-box"><canvas id="chartBarResources"></canvas></div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ==================== TAB 3: MANAJEMEN CLIENT ==================== -->
+        <section id="tab-clients" class="tab-pane-custom">
+            <div class="card-panel">
+                <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+                    <div class="d-flex gap-2 flex-wrap align-items-center">
+                        <input type="text" id="clientSearch" class="form-control form-control-sm" style="width:200px;border-radius:10px;" placeholder="Cari User ID..." oninput="renderClientsTable()">
+                        <div class="btn-group btn-group-sm" role="group">
+                            <button class="btn btn-outline-blue active" onclick="setClientFilter('all', this)">Semua</button>
+                            <button class="btn btn-outline-blue" onclick="setClientFilter('online', this)">Online</button>
+                            <button class="btn btn-outline-blue" onclick="setClientFilter('offline', this)">Offline</button>
+                            <button class="btn btn-outline-blue" onclick="setClientFilter('pro', this)">Pro</button>
+                            <button class="btn btn-outline-blue" onclick="setClientFilter('expired', this)">Expired</button>
+                        </div>
+                    </div>
+                    <div class="d-flex gap-2">
+                        <button class="btn btn-outline-blue btn-sm" onclick="openAddSessionModal()"><i class="bi bi-plus-lg me-1"></i> Session Manual</button>
+                        <button class="btn btn-blue btn-sm" onclick="openActivateModal()"><i class="bi bi-person-plus-fill me-1"></i> Aktivasi User</button>
+                    </div>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-hover align-middle mb-0">
+                        <thead>
+                            <tr>
+                                <th>User ID</th>
+                                <th>Status</th>
+                                <th>Paket</th>
+                                <th>Masa Aktif (WIB)</th>
+                                <th class="text-end">Aksi</th>
+                            </tr>
+                        </thead>
+                        <tbody id="clientsTbody">
+                            <tr><td colspan="5" class="text-center text-muted py-4">Memuat data client...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <!-- ==================== TAB 4: PREM & REVOKED ==================== -->
+        <section id="tab-prem" class="tab-pane-custom">
+            <div class="row g-3">
+                <div class="col-lg-8">
+                    <div class="card-panel">
+                        <div class="d-flex justify-content-between align-items-center mb-3">
+                            <h6 class="mb-0"><i class="bi bi-patch-check-fill text-primary me-1"></i> Daftar Akses Prem</h6>
+                            <button class="btn btn-blue btn-sm" onclick="openActivateModal()"><i class="bi bi-plus-lg me-1"></i> Tambah Akses</button>
+                        </div>
+                        <div class="table-responsive">
+                            <table class="table table-hover align-middle mb-0">
+                                <thead>
+                                    <tr>
+                                        <th>User ID</th>
+                                        <th>Paket</th>
+                                        <th>Userbot</th>
+                                        <th>Masa Aktif</th>
+                                        <th class="text-end">Aksi</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="premTbody">
+                                    <tr><td colspan="5" class="text-center text-muted py-4">Memuat daftar prem...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-lg-4">
+                    <div class="card-panel">
+                        <h6 class="mb-3"><i class="bi bi-shield-exclamation text-danger me-1"></i> Session Revoked</h6>
+                        <div id="revokedList" class="d-flex flex-column gap-2 small text-muted">Memuat...</div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ==================== TAB 5: BROADCAST & DM ==================== -->
+        <section id="tab-broadcast" class="tab-pane-custom">
+            <div class="row g-3">
+                <div class="col-lg-6">
+                    <div class="card-panel h-100">
+                        <h6 class="mb-1"><i class="bi bi-megaphone-fill text-primary me-1"></i> Broadcast Massal</h6>
+                        <p class="text-muted small mb-3">Kirim pengumuman ke seluruh userbot atau ke seluruh grup via Gcast.</p>
+                        <form id="broadcastForm">
+                            <div class="mb-3">
+                                <label class="form-label small fw-semibold">Target Broadcast</label>
+                                <select id="bcType" class="form-select form-select-sm rounded-3">
+                                    <option value="users">Seluruh Userbot (via Bot PM)</option>
+                                    <option value="groups">Seluruh Grup (via Gcast Worker)</option>
+                                </select>
                             </div>
-                            <button class="btn btn-outline-secondary btn-sm" id="btn-clear-logs"><i class="bi bi-trash3 me-1"></i>Clear Screen</button>
-                        </div>
-                    </div>
-                    
-                    <!-- macOS Style Terminal Wrapper -->
-                    <div class="terminal-window">
-                        <div class="terminal-header">
-                            <div class="terminal-buttons">
-                                <div class="t-btn tb-close"></div>
-                                <div class="t-btn tb-minimize"></div>
-                                <div class="t-btn tb-expand"></div>
+                            <div class="mb-3">
+                                <label class="form-label small fw-semibold">Isi Pesan (HTML didukung)</label>
+                                <textarea id="bcMessage" class="form-control rounded-3" rows="5" placeholder="Tulis pesan pengumuman..." required></textarea>
                             </div>
-                            <div class="terminal-title">cilik_logs_feed ~ websockets</div>
-                        </div>
-                        <div class="logs-console" id="logs-area">
-                            <div class="text-muted">[Sistem] Menghubungkan ke WebSocket Log...</div>
-                        </div>
+                            <button type="submit" class="btn btn-blue w-100"><i class="bi bi-send-fill me-1"></i> Kirim Broadcast</button>
+                        </form>
                     </div>
                 </div>
-            </div>
-
-            <!-- ==================== TAB SUGGESTIONS ==================== -->
-            <div class="tab-pane fade" id="pane-suggestions" role="tabpanel">
-                <div class="card p-4">
-                    <h5 class="mb-4">Masukan & Saran Masuk</h5>
-                    <div class="row g-3" id="suggestions-container">
-                        <div class="col-12 text-center py-5 text-muted">Memuat suggestions...</div>
-                    </div>
-                </div>
-            </div>
-
-            <!-- ==================== TAB BROADCAST ==================== -->
-            <div class="tab-pane fade" id="pane-broadcast" role="tabpanel">
-                <div class="card p-4" style="max-width: 600px;">
-                    <h5 class="mb-4">Pesan Siaran Baru (Broadcast)</h5>
-                    <form id="broadcast-form">
-                        <div class="mb-3">
-                            <label class="form-label fw-semibold text-dark">Pilih Tipe Pengiriman</label>
-                            <div class="d-flex gap-4">
-                                <div class="form-check">
-                                    <input class="form-check-input" type="radio" name="bc_type" id="bc_bot" value="bot" checked>
-                                    <label class="form-check-label" for="bc_bot">Bot Manager (PM Ke User)</label>
-                                </div>
-                                <div class="form-check">
-                                    <input class="form-check-input" type="radio" name="bc_type" id="bc_worker" value="worker">
-                                    <label class="form-check-label" for="bc_worker">Userbots (Gcast Grup)</label>
-                                </div>
+                <div class="col-lg-6">
+                    <div class="card-panel h-100">
+                        <h6 class="mb-1"><i class="bi bi-chat-dots-fill text-primary me-1"></i> Kirim Pesan Personal (DM)</h6>
+                        <p class="text-muted small mb-3">Kirim notifikasi langsung dari bot ke satu User ID tertentu.</p>
+                        <form id="directDmForm">
+                            <div class="mb-3">
+                                <label class="form-label small fw-semibold">User ID Target</label>
+                                <input type="number" id="dmPageUid" class="form-control form-control-sm rounded-3" placeholder="Contoh: 123456789" required>
                             </div>
-                        </div>
-                        <div class="mb-4">
-                            <label for="bc_message" class="form-label fw-semibold text-dark">Isi Pesan Siaran</label>
-                            <textarea class="form-control" id="bc_message" rows="6" placeholder="Ketik pesan yang ingin Anda siarkan di sini..." required></textarea>
-                        </div>
-                        <button type="submit" class="btn btn-primary w-100" id="btn-send-bc"><i class="bi bi-send-fill me-2"></i>Kirim Broadcast Sekarang</button>
-                    </form>
+                            <div class="mb-3">
+                                <label class="form-label small fw-semibold">Isi Pesan (HTML didukung)</label>
+                                <textarea id="dmPageText" class="form-control rounded-3" rows="5" placeholder="Halo, paket Anda..." required></textarea>
+                            </div>
+                            <button type="submit" class="btn btn-outline-blue w-100"><i class="bi bi-send me-1"></i> Kirim Pesan DM</button>
+                        </form>
+                    </div>
                 </div>
             </div>
+        </section>
 
-        </div>
-    </div>
+        <!-- ==================== TAB 6: KOTAK SARAN ==================== -->
+        <section id="tab-suggestions" class="tab-pane-custom">
+            <div class="card-panel">
+                <div class="d-flex justify-content-between align-items-center mb-3">
+                    <h6 class="mb-0"><i class="bi bi-chat-left-dots-fill text-primary me-1"></i> Kotak Saran Pengguna</h6>
+                    <button class="btn btn-outline-blue btn-sm" onclick="loadSuggestions()"><i class="bi bi-arrow-clockwise"></i></button>
+                </div>
+                <div id="suggestionsContainer" class="row g-3">
+                    <div class="col-12 text-center text-muted py-4">Memuat saran...</div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ==================== TAB 7: LIVE CONSOLE ==================== -->
+        <section id="tab-logs" class="tab-pane-custom">
+            <div class="card-panel">
+                <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+                    <div class="d-flex align-items-center gap-2">
+                        <h6 class="mb-0"><i class="bi bi-terminal-fill text-primary me-1"></i> Live Server Logs</h6>
+                        <span id="wsStatus" class="status-pill pill-gray">Disconnected</span>
+                    </div>
+                    <div class="d-flex gap-2 align-items-center flex-wrap">
+                        <input type="text" id="logFilter" class="form-control form-control-sm" style="width:180px;border-radius:8px;" placeholder="Filter log..." oninput="renderLogs()">
+                        <button id="btnPauseLog" class="btn btn-outline-blue btn-sm" onclick="togglePauseLog()"><i class="bi bi-pause-fill"></i> Pause</button>
+                        <button class="btn btn-outline-danger btn-sm" onclick="clearLogs()"><i class="bi bi-trash"></i> Clear</button>
+                    </div>
+                </div>
+                <div id="logTerminal" class="terminal-box">Menghubungkan ke stream log server...</div>
+            </div>
+        </section>
+    </main>
 </div>
 
-<!-- ==================== MODAL ADD CLIENT ==================== -->
-<div class="modal fade" id="modalAddClient" tabindex="-1">
-    <div class="modal-dialog modal-dialog-centered" style="max-width: 550px;">
-        <div class="modal-content border-0 card shadow">
-            <div class="modal-header border-bottom px-4">
-                <h5 class="modal-title">Tambah Akun Userbot Baru</h5>
+<!-- ==================== MODALS ==================== -->
+<!-- Modal Aktivasi User -->
+<div class="modal fade" id="activateModal" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content rounded-4 border-0 shadow">
+            <div class="modal-header border-bottom">
+                <h6 class="modal-title fw-bold"><i class="bi bi-person-check-fill text-primary me-1"></i> Aktivasi / Perpanjang Paket User</h6>
                 <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
             </div>
-            <form id="add-client-form">
-                <div class="modal-body px-4 py-3">
+            <form id="activateForm">
+                <div class="modal-body">
                     <div class="mb-3">
-                        <label for="new_user_id" class="form-label fw-semibold text-dark">User ID Telegram</label>
-                        <input type="number" class="form-control" id="new_user_id" placeholder="Contoh: 1784606556" required>
+                        <label class="form-label small fw-semibold">User ID Telegram</label>
+                        <input type="number" id="actUid" class="form-control rounded-3" placeholder="Contoh: 123456789" required>
                     </div>
-                    <div class="mb-3">
-                        <label for="new_api_id" class="form-label fw-semibold text-dark">API ID</label>
-                        <input type="number" class="form-control" id="new_api_id" placeholder="Contoh: 123456" required>
+                    <div class="row g-2 mb-2">
+                        <div class="col-6">
+                            <label class="form-label small fw-semibold">Paket</label>
+                            <select id="actPlan" class="form-select rounded-3">
+                                <option value="small">Small</option>
+                                <option value="smallpro">Small Pro</option>
+                            </select>
+                        </div>
+                        <div class="col-6">
+                            <label class="form-label small fw-semibold">Durasi (Hari)</label>
+                            <input type="number" id="actDays" class="form-control rounded-3" value="30" min="1" max="3650" required>
+                        </div>
                     </div>
-                    <div class="mb-3">
-                        <label for="new_api_hash" class="form-label fw-semibold text-dark">API Hash</label>
-                        <input type="text" class="form-control" id="new_api_hash" placeholder="Masukkan API Hash" required>
-                    </div>
-                    <div class="mb-3">
-                        <label for="new_session" class="form-label fw-semibold text-dark">Session String</label>
-                        <textarea class="form-control" id="new_session" rows="4" placeholder="Masukkan String Session Pyrogram" required></textarea>
+                    <div class="d-flex gap-1 flex-wrap mt-2">
+                        <button type="button" class="btn btn-sm btn-outline-blue" onclick="document.getElementById('actDays').value=7">7 Hari</button>
+                        <button type="button" class="btn btn-sm btn-outline-blue" onclick="document.getElementById('actDays').value=30">30 Hari</button>
+                        <button type="button" class="btn btn-sm btn-outline-blue" onclick="document.getElementById('actDays').value=90">90 Hari</button>
+                        <button type="button" class="btn btn-sm btn-outline-blue" onclick="document.getElementById('actDays').value=365">1 Tahun</button>
                     </div>
                 </div>
-                <div class="modal-footer border-top px-4">
-                    <button type="button" class="btn btn-light px-3" data-bs-dismiss="modal">Batal</button>
-                    <button type="submit" class="btn btn-primary px-4">Simpan & Start</button>
+                <div class="modal-footer border-top">
+                    <button type="button" class="btn btn-light btn-sm" data-bs-dismiss="modal">Batal</button>
+                    <button type="submit" class="btn btn-blue btn-sm">Aktifkan Sekarang</button>
                 </div>
             </form>
         </div>
     </div>
 </div>
 
-<!-- ==================== MODAL REPLY SUGGESTION ==================== -->
-<div class="modal fade" id="modalReplySuggestion" tabindex="-1">
-    <div class="modal-dialog modal-dialog-centered" style="max-width: 550px;">
-        <div class="modal-content border-0 card shadow">
-            <div class="modal-header border-bottom px-4">
-                <h5 class="modal-title">Balas Saran / Masukan</h5>
+<!-- Modal Set Expiry -->
+<div class="modal fade" id="expiryModal" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content rounded-4 border-0 shadow">
+            <div class="modal-header border-bottom">
+                <h6 class="modal-title fw-bold"><i class="bi bi-calendar-event-fill text-primary me-1"></i> Atur Masa Aktif Client</h6>
                 <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
             </div>
-            <form id="reply-suggestion-form">
-                <input type="hidden" id="reply-saran-id">
-                <input type="hidden" id="reply-user-id">
-                <div class="modal-body px-4 py-3">
-                    <div class="mb-3 bg-light p-3 rounded" style="border-left: 3px solid var(--primary);">
-                        <div class="text-muted mb-1" style="font-size: 10px; text-transform: uppercase;">Saran Dari <span id="reply-user-name-label" class="fw-semibold text-dark"></span>:</div>
-                        <p id="reply-saran-text-preview" class="mb-0 text-dark fs-7" style="white-space: pre-wrap; font-style: italic;"></p>
-                    </div>
+            <form id="expiryForm">
+                <div class="modal-body">
+                    <input type="hidden" id="expUid">
+                    <div class="mb-2 small text-muted">User ID: <b id="expUidLabel" class="text-dark"></b></div>
                     <div class="mb-3">
-                        <label for="reply-message-input" class="form-label fw-semibold text-dark">Pesan Balasan</label>
-                        <textarea class="form-control" id="reply-message-input" rows="4" placeholder="Ketik balasan Anda di sini..." required></textarea>
-                        <div class="form-text" style="font-size: 11px;">Format balasan akan otomatis menyertakan tag #ticket_&lt;tanggal&gt;-&lt;nomor&gt; ke user via Bot.</div>
+                        <label class="form-label small fw-semibold">Tanggal &amp; Jam Berakhir (WIB)</label>
+                        <input type="datetime-local" id="expDateInput" class="form-control rounded-3" required>
+                    </div>
+                    <div class="d-flex gap-1 flex-wrap">
+                        <button type="button" class="btn btn-sm btn-outline-blue" onclick="setExpOffsetDays(7)">+7 Hari</button>
+                        <button type="button" class="btn btn-sm btn-outline-blue" onclick="setExpOffsetDays(30)">+30 Hari</button>
+                        <button type="button" class="btn btn-sm btn-outline-danger" onclick="setExpOffsetDays(0)">Expire Sekarang</button>
                     </div>
                 </div>
-                <div class="modal-footer border-top px-4">
-                    <button type="button" class="btn btn-light px-3" data-bs-dismiss="modal">Batal</button>
-                    <button type="submit" class="btn btn-primary px-4"><i class="bi bi-send-fill me-1"></i>Kirim Balasan</button>
+                <div class="modal-footer border-top">
+                    <button type="button" class="btn btn-light btn-sm" data-bs-dismiss="modal">Batal</button>
+                    <button type="submit" class="btn btn-blue btn-sm">Simpan Expiry</button>
                 </div>
             </form>
         </div>
     </div>
 </div>
 
-<!-- ==================== MODAL EDIT EXPIRY ==================== -->
-<div class="modal fade" id="modalEditExpiry" tabindex="-1">
-    <div class="modal-dialog modal-dialog-centered" style="max-width: 550px;">
-        <div class="modal-content border-0 card shadow">
-            <div class="modal-header border-bottom px-4">
-                <h5 class="modal-title">Ubah Masa Aktif</h5>
+<!-- Modal Add Session Manual -->
+<div class="modal fade" id="addSessionModal" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content rounded-4 border-0 shadow">
+            <div class="modal-header border-bottom">
+                <h6 class="modal-title fw-bold"><i class="bi bi-key-fill text-primary me-1"></i> Tambah Client (Session String)</h6>
                 <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
             </div>
-            <form id="edit-expiry-form">
-                <input type="hidden" id="expiry-user-id">
-                <div class="modal-body px-4 py-3">
-                    <div class="mb-3">
-                        <label for="expiry-date-input" class="form-label fw-semibold">Tanggal & Waktu Expiry</label>
-                        <input type="datetime-local" class="form-control" id="expiry-date-input" required>
+            <form id="addSessionForm">
+                <div class="modal-body">
+                    <div class="mb-2">
+                        <label class="form-label small fw-semibold">User ID</label>
+                        <input type="number" id="addUid" class="form-control form-control-sm rounded-3" required>
+                    </div>
+                    <div class="mb-2">
+                        <label class="form-label small fw-semibold">API ID</label>
+                        <input type="number" id="addApiId" class="form-control form-control-sm rounded-3" required>
+                    </div>
+                    <div class="mb-2">
+                        <label class="form-label small fw-semibold">API Hash</label>
+                        <input type="text" id="addApiHash" class="form-control form-control-sm rounded-3" required>
+                    </div>
+                    <div class="mb-2">
+                        <label class="form-label small fw-semibold">Session String</label>
+                        <textarea id="addSessionStr" class="form-control form-control-sm rounded-3" rows="3" required></textarea>
                     </div>
                 </div>
-                <div class="modal-footer border-top px-4">
-                    <button type="button" class="btn btn-light px-3" data-bs-dismiss="modal">Batal</button>
-                    <button type="submit" class="btn btn-primary px-4">Update</button>
+                <div class="modal-footer border-top">
+                    <button type="button" class="btn btn-light btn-sm" data-bs-dismiss="modal">Batal</button>
+                    <button type="submit" class="btn btn-blue btn-sm">Tambahkan &amp; Start</button>
                 </div>
             </form>
         </div>
     </div>
 </div>
 
-<!-- ==================== GENERIC CONFIRM MODAL ==================== -->
-<div class="modal fade" id="modalConfirm" tabindex="-1" aria-hidden="true">
-    <div class="modal-dialog modal-dialog-centered modal-sm">
-        <div class="modal-content border-0 card shadow m-3">
-            <div class="modal-header border-bottom-0 pb-0">
-                <h5 class="modal-title fw-bold" id="confirm-title">Konfirmasi</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+<!-- Modal Reply Suggestion / Send DM -->
+<div class="modal fade" id="dmModal" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content rounded-4 border-0 shadow">
+            <div class="modal-header border-bottom">
+                <h6 class="modal-title fw-bold" id="dmModalTitle">Kirim Pesan DM</h6>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
             </div>
-            <div class="modal-body text-muted pt-2 fs-7" id="confirm-message">
-                Apakah Anda yakin ingin melakukan tindakan ini?
-            </div>
-            <div class="modal-footer border-top-0 pt-2 pb-3 justify-content-end gap-2">
-                <button type="button" class="btn btn-light btn-sm px-3" data-bs-dismiss="modal">Batal</button>
-                <button type="button" class="btn btn-primary btn-sm px-3" id="confirm-yes-btn">Ya, Lanjutkan</button>
-            </div>
+            <form id="dmModalForm">
+                <div class="modal-body">
+                    <input type="hidden" id="dmModalMode">
+                    <input type="hidden" id="dmModalSaranId">
+                    <input type="hidden" id="dmModalUid">
+                    <div class="mb-2 small text-muted">Tujuan User ID: <b id="dmModalUidLabel" class="text-dark"></b></div>
+                    <textarea id="dmModalText" class="form-control rounded-3" rows="4" placeholder="Tulis pesan..." required></textarea>
+                </div>
+                <div class="modal-footer border-top">
+                    <button type="button" class="btn btn-light btn-sm" data-bs-dismiss="modal">Batal</button>
+                    <button type="submit" class="btn btn-blue btn-sm">Kirim</button>
+                </div>
+            </form>
         </div>
     </div>
 </div>
 
-<!-- ==================== GENERIC ALERT MODAL ==================== -->
-<div class="modal fade" id="modalAlert" tabindex="-1" aria-hidden="true">
-    <div class="modal-dialog modal-dialog-centered modal-sm">
-        <div class="modal-content border-0 card shadow m-3">
-            <div class="modal-header border-bottom-0 pb-0 justify-content-between align-items-center">
-                <h5 class="modal-title fw-bold d-flex align-items-center gap-2" id="alert-title" style="font-size: 1rem;">
-                    <i class="bi bi-info-circle-fill text-primary" id="alert-icon"></i>
-                    <span id="alert-title-text">Notifikasi</span>
-                </h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-            </div>
-            <div class="modal-body text-dark pt-3 fs-7" id="alert-message">
-                Pesan notifikasi.
-            </div>
-            <div class="modal-footer border-top-0 pt-2 pb-3">
-                <button type="button" class="btn btn-primary btn-sm w-100" data-bs-dismiss="modal">Mengerti</button>
-            </div>
-        </div>
-    </div>
-</div>
+<div id="toastArea" class="toast-container-fixed"></div>
 
-<!-- Bootstrap 5 JS Bundle -->
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
-
 <script>
-    // Custom Modal Dialog Helpers
-    const modalConfirmObj = new bootstrap.Modal(document.getElementById('modalConfirm'));
-    const modalAlertObj = new bootstrap.Modal(document.getElementById('modalAlert'));
-    let confirmCallback = null;
-
-    function showConfirm(message, title, callback) {
-        document.getElementById('confirm-title').innerText = title || 'Konfirmasi';
-        document.getElementById('confirm-message').innerText = message;
-        confirmCallback = callback;
-        modalConfirmObj.show();
+    if (window.Telegram && window.Telegram.WebApp) {
+        try {
+            window.Telegram.WebApp.ready();
+            window.Telegram.WebApp.expand();
+        } catch (_) {}
     }
 
-    document.getElementById('confirm-yes-btn').addEventListener('click', () => {
-        modalConfirmObj.hide();
-        if (confirmCallback) {
-            confirmCallback();
-            confirmCallback = null;
-        }
-    });
+    let cachedStats = null;
+    let cachedClients = [];
+    let clientFilter = 'all';
+    let charts = {};
+    let logBuffer = [];
+    let logPaused = false;
+    let wsConn = null;
 
-    function showAlert(message, type = 'info', title = 'Notifikasi') {
-        const titleTextEl = document.getElementById('alert-title-text');
-        const iconEl = document.getElementById('alert-icon');
-        const msgEl = document.getElementById('alert-message');
-        
-        titleTextEl.innerText = title;
-        msgEl.innerText = message;
-        
-        iconEl.className = 'bi';
-        
-        if (type === 'success') {
-            iconEl.classList.add('bi-check-circle-fill', 'text-success');
-            titleTextEl.innerText = title || 'Berhasil';
-        } else if (type === 'error') {
-            iconEl.classList.add('bi-exclamation-triangle-fill', 'text-danger');
-            titleTextEl.innerText = title || 'Kesalahan';
-        } else {
-            iconEl.classList.add('bi-info-circle-fill', 'text-primary');
-            titleTextEl.innerText = title || 'Pesan';
-        }
-        
-        modalAlertObj.show();
+    const TAB_META = {
+        overview: ['Overview Server & Userbot', 'Monitoring real-time client, resource VPS, dan layanan aktif'],
+        analytics: ['Grafik & Analitik Lengkap', 'Visualisasi diagram lingkaran dan diagram batang penggunaan server & userbot'],
+        clients: ['Manajemen Client Userbot', 'Kelola status online/offline, paket, masa aktif, dan kirim DM langsung'],
+        prem: ['Akses Prem & Session Revoked', 'Pantau izin pembuatan userbot serta akun yang sesinya tercabut'],
+        broadcast: ['Broadcast & Pesan Personal', 'Kirim pengumuman massal atau pesan DM langsung via bot'],
+        suggestions: ['Kotak Saran Pengguna', 'Baca, balas langsung ke Telegram user, atau hapus saran masuk'],
+        logs: ['Live Console Logs', 'Stream real-time aktivitas cilik-server melalui WebSocket']
+    };
+
+    function toggleSidebar(force) {
+        const sb = document.getElementById('sidebar');
+        const bd = document.getElementById('sidebarBackdrop');
+        const open = typeof force === 'boolean' ? force : !sb.classList.contains('open');
+        sb.classList.toggle('open', open);
+        bd.classList.toggle('show', open);
     }
 
-    // System Uptime & Greeting
-    const startTime = new Date();
-    function updateUptime() {
-        const diff = new Date() - startTime;
-        const hours = Math.floor(diff / 3600000);
-        const minutes = Math.floor((diff % 3600000) / 60000);
-        const seconds = Math.floor((diff % 60000) / 1000);
-        document.getElementById('web-uptime').innerText = `${hours}j ${minutes}m ${seconds}d`;
+    function switchTab(tab) {
+        document.querySelectorAll('.tab-pane-custom').forEach(el => el.classList.remove('active'));
+        document.getElementById('tab-' + tab).classList.add('active');
+        document.querySelectorAll('.sidebar-nav .nav-link').forEach(a => {
+            a.classList.toggle('active', a.dataset.tab === tab);
+        });
+        const meta = TAB_META[tab] || ['Admin Portal', ''];
+        document.getElementById('pageTitle').textContent = meta[0];
+        document.getElementById('pageSubtitle').textContent = meta[1];
+        toggleSidebar(false);
+
+        if (tab === 'analytics' && cachedStats) renderAllAnalyticsCharts(cachedStats);
+        if (tab === 'clients') loadClients();
+        if (tab === 'prem') loadPrem();
+        if (tab === 'suggestions') loadSuggestions();
+        if (tab === 'logs') connectLogsWs();
     }
-    setInterval(updateUptime, 1000);
 
-    const now = new Date();
-    const hour = now.getHours();
-    let greeting = "Selamat Datang, Admin 👋";
-    if (hour < 12) greeting = "Selamat Pagi, Admin ☀️";
-    else if (hour < 17) greeting = "Selamat Siang, Admin 🌤️";
-    else greeting = "Selamat Malam, Admin 🌙";
-    document.getElementById('header-greeting').innerText = greeting;
+    function showToast(msg, ok = true) {
+        const id = 't_' + Date.now();
+        const cls = ok ? 'bg-primary text-white' : 'bg-danger text-white';
+        const area = document.getElementById('toastArea');
+        const el = document.createElement('div');
+        el.id = id;
+        el.className = `alert ${cls} shadow-lg py-2 px-3 mb-2 rounded-3 d-flex align-items-center justify-content-between gap-2`;
+        el.style.fontSize = '13px';
+        el.innerHTML = `<span><i class="bi ${ok ? 'bi-check-circle-fill' : 'bi-exclamation-triangle-fill'} me-2"></i>${escapeHtml(msg)}</span><button type="button" class="btn-close btn-close-white btn-sm" onclick="this.parentElement.remove()"></button>`;
+        area.appendChild(el);
+        setTimeout(() => { el.remove(); }, 4500);
+    }
 
-    // Chart.js Configuration
-    const ctx = document.getElementById('commandsChart').getContext('2d');
-    let commandsChart = new Chart(ctx, {
-        type: 'bar',
-        data: {
-            labels: [],
-            datasets: [{
-                label: 'Jumlah Eksekusi',
-                data: [],
-                backgroundColor: 'rgba(79, 70, 229, 0.85)',
-                hoverBackgroundColor: 'rgba(79, 70, 229, 1)',
-                borderRadius: 8,
-                borderWidth: 0,
-                barPercentage: 0.6
-            }]
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            plugins: {
-                legend: { display: false }
-            },
-            scales: {
-                y: { beginAtZero: true, grid: { color: '#f1f5f9' }, ticks: { color: '#64748b' } },
-                x: { grid: { display: false }, ticks: { color: '#64748b' } }
-            }
-        }
-    });
+    function escapeHtml(s) {
+        return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
 
-    const ctxPie = document.getElementById('commandsPieChart').getContext('2d');
-    let commandsPieChart = new Chart(ctxPie, {
-        type: 'pie',
-        data: {
-            labels: [],
-            datasets: [{
-                data: [],
-                backgroundColor: [
-                    'rgba(79, 70, 229, 0.85)',
-                    'rgba(16, 185, 129, 0.85)',
-                    'rgba(245, 158, 11, 0.85)',
-                    'rgba(239, 68, 68, 0.85)',
-                    'rgba(59, 130, 246, 0.85)',
-                    'rgba(139, 92, 246, 0.85)'
-                ],
-                borderWidth: 1,
-                borderColor: '#ffffff'
-            }]
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            plugins: {
-                legend: {
-                    display: true,
-                    position: 'bottom',
-                    labels: { boxWidth: 10, font: { size: 9 }, color: '#64748b', padding: 4 }
-                }
-            }
-        }
-    });
+    function fmtUptime(sec) {
+        sec = Number(sec || 0);
+        if (sec <= 0) return '0s';
+        const d = Math.floor(sec / 86400);
+        const h = Math.floor((sec % 86400) / 3600);
+        const m = Math.floor((sec % 3600) / 60);
+        const s = Math.floor(sec % 60);
+        const parts = [];
+        if (d) parts.push(d + 'hri');
+        if (h) parts.push(h + 'j');
+        if (m) parts.push(m + 'm');
+        if (!d && s) parts.push(s + 'd');
+        return parts.join(' ') || '0s';
+    }
 
-    const ctxPlansBar = document.getElementById('plansBarChart').getContext('2d');
-    let plansBarChart = new Chart(ctxPlansBar, {
-        type: 'bar',
-        data: {
-            labels: ['Small', 'Small Pro'],
-            datasets: [{
-                label: 'Jumlah Akun',
-                data: [0, 0],
-                backgroundColor: [
-                    'rgba(100, 116, 139, 0.85)',
-                    'rgba(79, 70, 229, 0.85)'
-                ],
-                borderRadius: 8,
-                borderWidth: 0,
-                barPercentage: 0.5
-            }]
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            plugins: {
-                legend: { display: false }
-            },
-            scales: {
-                y: { beginAtZero: true, grid: { color: '#f1f5f9' }, ticks: { color: '#64748b', stepSize: 1 } },
-                x: { grid: { display: false }, ticks: { color: '#64748b' } }
-            }
-        }
-    });
+    function fmtDateWib(iso) {
+        if (!iso) return '<span class="text-danger fw-semibold">Tidak ada</span>';
+        const dt = new Date(iso);
+        if (isNaN(dt.getTime())) return escapeHtml(iso);
+        const expired = dt.getTime() <= Date.now();
+        const str = dt.toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+        return expired ? `<span class="text-danger fw-semibold">${str} (Exp)</span>` : `<span>${str}</span>`;
+    }
 
-    const ctxPlansPie = document.getElementById('plansPieChart').getContext('2d');
-    let plansPieChart = new Chart(ctxPlansPie, {
-        type: 'doughnut',
-        data: {
-            labels: ['Small', 'Small Pro'],
-            datasets: [{
-                data: [0, 0],
-                backgroundColor: [
-                    'rgba(148, 163, 184, 0.85)',
-                    'rgba(99, 102, 241, 0.85)'
-                ],
-                borderWidth: 2,
-                borderColor: '#ffffff'
-            }]
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            plugins: {
-                legend: {
-                    display: true,
-                    position: 'bottom',
-                    labels: { boxWidth: 12, font: { size: 10 }, color: '#64748b', padding: 8 }
-                }
-            },
-            cutout: '60%'
-        }
-    });
+    async function postForm(url, obj) {
+        const params = new URLSearchParams();
+        for (const [k, v] of Object.entries(obj)) params.append(k, String(v));
+        const res = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: params
+        });
+        if (res.status === 401) { window.location.href = '/login'; return null; }
+        return await res.json();
+    }
 
-    // Load Stats
+    // ==================== STATS & CHARTS ====================
     async function loadStats() {
         try {
             const res = await fetch('/api/system/stats');
-            if (!res.ok) return;
+            if (res.status === 401) { window.location.href = '/login'; return; }
             const data = await res.json();
-            
-            document.getElementById('stat-cpu').innerText = `${data.system.cpu}%`;
-            document.getElementById('bar-cpu').style.width = `${data.system.cpu}%`;
-            
-            document.getElementById('stat-ram').innerText = `${(data.system.ram_total - data.system.ram_free).toFixed(1)} / ${data.system.ram_total} GB`;
-            document.getElementById('bar-ram').style.width = `${data.system.ram}%`;
-            
-            document.getElementById('sys-disk').innerText = `${(data.system.disk_total * (data.system.disk/100)).toFixed(1)} GB / ${data.system.disk_total} GB (${data.system.disk}%)`;
-            document.getElementById('sys-os').innerText = data.system.os;
-            document.getElementById('sys-py').innerText = data.system.python;
+            cachedStats = data;
+            const sys = data.system || {};
 
-            updateStatusDot('db-status-dot', 'db-status-text', data.db_connected);
-            updateStatusDot('redis-status-dot', 'redis-status-text', data.redis_connected);
+            document.getElementById('kpiClients').textContent = `${data.active_clients} / ${data.total_clients}`;
+            document.getElementById('kpiPrem').textContent = data.prem_count ?? 0;
+            document.getElementById('kpiRevoked').textContent = data.revoked_count ?? 0;
 
-            document.getElementById('stat-clients').innerText = `${data.active_clients} / ${data.total_clients}`;
-            document.getElementById('stat-workers').innerText = `${data.active_workers} / ${data.needed_workers}`;
+            document.getElementById('kpiRam').textContent = `${sys.ram ?? 0}%`;
+            document.getElementById('barRam').style.width = `${Math.min(100, sys.ram ?? 0)}%`;
+            document.getElementById('kpiRamDetail').textContent = `${sys.ram_used ?? 0} / ${sys.ram_total ?? 0} GB • Bot: ${sys.proc_rss_mb ?? 0} MB`;
 
-            const labels = data.top_commands.map(item => `.${item.cmd}`);
-            const counts = data.top_commands.map(item => item.count);
+            document.getElementById('kpiCpu').textContent = `${sys.cpu ?? 0}%`;
+            document.getElementById('barCpu').style.width = `${Math.min(100, sys.cpu ?? 0)}%`;
+            document.getElementById('kpiCpuDetail').textContent = `${sys.cpu_cores ?? 1} vCPU • Load: ${sys.load_avg ?? '-'}`;
 
-            // Update Top Commands (Bar)
-            commandsChart.data.labels = labels;
-            commandsChart.data.datasets[0].data = counts;
-            commandsChart.update();
+            document.getElementById('kpiDisk').textContent = `${sys.disk ?? 0}%`;
+            document.getElementById('barDisk').style.width = `${Math.min(100, sys.disk ?? 0)}%`;
+            document.getElementById('kpiDiskDetail').textContent = `${sys.disk_used ?? 0} / ${sys.disk_total ?? 0} GB • Sisa: ${sys.disk_avail ?? 0} GB`;
 
-            // Update Top Commands (Pie)
-            commandsPieChart.data.labels = labels;
-            commandsPieChart.data.datasets[0].data = counts;
-            commandsPieChart.update();
+            document.getElementById('sysOs').textContent = sys.os || '-';
+            setPill('pillMongo', data.db_connected, 'MongoDB');
+            setPill('pillRedis', data.redis_connected, 'Redis');
+            setPill('pillVc', data.vc_sidecar_connected, 'VC Sidecar');
+            document.getElementById('pillCalls').innerHTML = `<i class="bi bi-telephone-fill"></i> VC Call: ${data.vc_active_calls ?? 0}`;
 
-            // Update Plans Comparison
-            const smallCount = data.plan_stats ? data.plan_stats.small : 0;
-            const proCount = data.plan_stats ? data.plan_stats.pro : 0;
+            const bUp = fmtUptime(sys.bot_uptime_secs);
+            document.getElementById('ovBotUptime').textContent = bUp;
+            document.getElementById('sbUptime').textContent = 'Up: ' + bUp;
+            document.getElementById('ovHostUptime').textContent = fmtUptime(sys.host_uptime_secs);
+            document.getElementById('ovTunnelUrl').textContent = sys.tunnel_url || window.location.origin;
 
-            plansBarChart.data.datasets[0].data = [smallCount, proCount];
-            plansBarChart.update();
-
-            plansPieChart.data.datasets[0].data = [smallCount, proCount];
-            plansPieChart.update();
-        } catch (e) {
-            console.error("Error loading stats: ", e);
-        }
-    }
-
-    function updateStatusDot(dotId, textId, connected) {
-        const dot = document.getElementById(dotId);
-        const text = document.getElementById(textId);
-        if (connected) {
-            dot.className = "pulse-dot pulse-online";
-            text.innerText = "Online";
-        } else {
-            dot.className = "pulse-dot pulse-offline";
-            text.innerText = "Offline";
-        }
-    }
-
-    // Load Clients
-    let allClients = [];
-    async function loadClients() {
-        try {
-            const res = await fetch(`/api/clients?_t=${Date.now()}`);
-            if (!res.ok) return;
-            const data = await res.json();
-            allClients = data;
-            renderClients(allClients);
+            renderOverviewCharts(data);
+            if (document.getElementById('tab-analytics').classList.contains('active')) {
+                renderAllAnalyticsCharts(data);
+            }
         } catch (e) {
             console.error(e);
         }
     }
 
-    function renderClients(clients) {
-        const tbody = document.getElementById('clients-tbody');
-        tbody.innerHTML = '';
-        if (clients.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted py-5">Tidak ada userbot terdaftar</td></tr>';
+    function setPill(id, ok, label) {
+        const el = document.getElementById(id);
+        el.className = 'status-pill ' + (ok ? 'pill-online' : 'pill-offline');
+        el.innerHTML = `<i class="bi ${ok ? 'bi-check-circle-fill' : 'bi-x-circle-fill'}"></i> ${label}: ${ok ? 'Online' : 'Offline'}`;
+    }
+
+    function upsertChart(key, canvasId, config) {
+        const ctx = document.getElementById(canvasId);
+        if (!ctx) return;
+        if (charts[key]) charts[key].destroy();
+        charts[key] = new Chart(ctx, config);
+    }
+
+    function renderOverviewCharts(data) {
+        const ps = data.plan_stats || { small: 0, pro: 0 };
+        const sys = data.system || {};
+        upsertChart('ovPlan', 'ovChartPlan', {
+            type: 'doughnut',
+            data: {
+                labels: ['Paket Small', 'Paket SmallPro'],
+                datasets: [{ data: [ps.small, ps.pro], backgroundColor: ['#38bdf8', '#2563eb'], borderWidth: 2, borderColor: '#ffffff' }]
+            },
+            options: { responsive: true, maintainAspectRatio: false, cutout: '64%', plugins: { legend: { position: 'bottom' } } }
+        });
+        upsertChart('ovRes', 'ovChartRes', {
+            type: 'bar',
+            data: {
+                labels: ['CPU Load (%)', 'RAM VPS (%)', 'Disk / (%)'],
+                datasets: [{
+                    label: 'Penggunaan (%)',
+                    data: [sys.cpu ?? 0, sys.ram ?? 0, sys.disk ?? 0],
+                    backgroundColor: ['#0ea5e9', '#2563eb', '#1d4ed8'],
+                    borderRadius: 8,
+                    maxBarThickness: 54
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: { legend: { display: false } },
+                scales: { y: { beginAtZero: true, max: 100, ticks: { callback: v => v + '%' } } }
+            }
+        });
+    }
+
+    function renderAllAnalyticsCharts(data) {
+        const ps = data.plan_stats || { small: 0, pro: 0 };
+        const sys = data.system || {};
+        const exp = data.exp_buckets || { expired: 0, soon_3d: 0, week_7d: 0, month_30d: 0, long: 0 };
+        const cmds = data.top_commands || [];
+
+        // 1. Doughnut: Distribusi Paket
+        upsertChart('piePlan', 'chartPiePlan', {
+            type: 'doughnut',
+            data: {
+                labels: ['Small', 'SmallPro'],
+                datasets: [{ data: [ps.small, ps.pro], backgroundColor: ['#38bdf8', '#2563eb'], borderColor: '#fff', borderWidth: 2 }]
+            },
+            options: { responsive: true, maintainAspectRatio: false, cutout: '60%', plugins: { legend: { position: 'bottom' } } }
+        });
+
+        // 2. Pie: Status Client
+        upsertChart('pieStatus', 'chartPieStatus', {
+            type: 'pie',
+            data: {
+                labels: ['Online', 'Offline', 'Revoked'],
+                datasets: [{
+                    data: [data.active_clients || 0, data.offline_clients || 0, data.revoked_count || 0],
+                    backgroundColor: ['#10b981', '#0284c7', '#ef4444'],
+                    borderColor: '#fff',
+                    borderWidth: 2
+                }]
+            },
+            options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } } }
+        });
+
+        // 3. Doughnut: RAM VPS
+        upsertChart('pieRam', 'chartPieRam', {
+            type: 'doughnut',
+            data: {
+                labels: ['RAM Terpakai (GB)', 'RAM Tersedia (GB)'],
+                datasets: [{
+                    data: [sys.ram_used || 0, sys.ram_free || 0],
+                    backgroundColor: ['#2563eb', '#bfdbfe'],
+                    borderColor: '#fff',
+                    borderWidth: 2
+                }]
+            },
+            options: { responsive: true, maintainAspectRatio: false, cutout: '60%', plugins: { legend: { position: 'bottom' } } }
+        });
+
+        // 4. Doughnut: Disk VPS
+        upsertChart('pieDisk', 'chartPieDisk', {
+            type: 'doughnut',
+            data: {
+                labels: ['Disk Terpakai (GB)', 'Disk Tersedia (GB)'],
+                datasets: [{
+                    data: [sys.disk_used || 0, sys.disk_avail || 0],
+                    backgroundColor: ['#0284c7', '#bae6fd'],
+                    borderColor: '#fff',
+                    borderWidth: 2
+                }]
+            },
+            options: { responsive: true, maintainAspectRatio: false, cutout: '60%', plugins: { legend: { position: 'bottom' } } }
+        });
+
+        // 5. Bar: Top 10 Commands
+        const cmdLabels = cmds.length ? cmds.map(c => c.command || c[0] || '-') : ['Belum ada data'];
+        const cmdCounts = cmds.length ? cmds.map(c => c.count ?? c[1] ?? 0) : [0];
+        upsertChart('barCmd', 'chartBarCommands', {
+            type: 'bar',
+            data: {
+                labels: cmdLabels,
+                datasets: [{
+                    label: 'Jumlah Eksekusi',
+                    data: cmdCounts,
+                    backgroundColor: '#2563eb',
+                    borderRadius: 7,
+                    maxBarThickness: 36
+                }]
+            },
+            options: {
+                indexAxis: 'y',
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: { legend: { display: false } },
+                scales: { x: { beginAtZero: true, ticks: { precision: 0 } } }
+            }
+        });
+
+        // 6. Bar: Sisa Masa Aktif
+        upsertChart('barExp', 'chartBarExpiry', {
+            type: 'bar',
+            data: {
+                labels: ['Expired', '≤ 3 Hari', '4–7 Hari', '8–30 Hari', '> 30 Hari'],
+                datasets: [{
+                    label: 'Jumlah Client',
+                    data: [exp.expired, exp.soon_3d, exp.week_7d, exp.month_30d, exp.long],
+                    backgroundColor: ['#ef4444', '#f59e0b', '#38bdf8', '#0284c7', '#2563eb'],
+                    borderRadius: 7,
+                    maxBarThickness: 42
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: { legend: { display: false } },
+                scales: { y: { beginAtZero: true, ticks: { precision: 0 } } }
+            }
+        });
+
+        // 7. Bar: Beban Resource Server
+        upsertChart('barRes', 'chartBarResources', {
+            type: 'bar',
+            data: {
+                labels: ['CPU (%)', 'RAM (%)', 'Disk (%)'],
+                datasets: [{
+                    label: 'Beban (%)',
+                    data: [sys.cpu || 0, sys.ram || 0, sys.disk || 0],
+                    backgroundColor: ['#0ea5e9', '#2563eb', '#1d4ed8'],
+                    borderRadius: 8,
+                    maxBarThickness: 56
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: { legend: { display: false } },
+                scales: { y: { beginAtZero: true, max: 100, ticks: { callback: v => v + '%' } } }
+            }
+        });
+    }
+
+    // ==================== CLIENTS ====================
+    async function loadClients() {
+        try {
+            const res = await fetch('/api/clients');
+            if (res.status === 401) { window.location.href = '/login'; return; }
+            cachedClients = await res.json();
+            renderClientsTable();
+        } catch (e) { console.error(e); }
+    }
+
+    function setClientFilter(f, btn) {
+        clientFilter = f;
+        btn.parentElement.querySelectorAll('button').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        renderClientsTable();
+    }
+
+    function renderClientsTable() {
+        const q = (document.getElementById('clientSearch').value || '').trim();
+        const tbody = document.getElementById('clientsTbody');
+        const list = cachedClients.filter(c => {
+            if (q && !String(c.user_id).includes(q)) return false;
+            const isPro = String(c.plan || '').toLowerCase().includes('pro');
+            const isExp = !c.expiry || new Date(c.expiry).getTime() <= Date.now();
+            if (clientFilter === 'online') return c.is_active;
+            if (clientFilter === 'offline') return !c.is_active;
+            if (clientFilter === 'pro') return isPro;
+            if (clientFilter === 'expired') return isExp;
+            return true;
+        });
+
+        if (!list.length) {
+            tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted py-4">Tidak ada client yang cocok.</td></tr>';
             return;
         }
 
-        clients.forEach(c => {
-            const statusBadge = c.is_active 
-                ? '<span class="client-online-badge"><i class="bi bi-check-circle-fill me-1"></i>Active</span>' 
-                : '<span class="client-offline-badge"><i class="bi bi-dash-circle-fill me-1"></i>Inactive</span>';
-            
-            const planUpper = (c.plan || 'small').toUpperCase();
-            const planClass = planUpper.includes('PRO') ? 'plan-badge-pro' : 'plan-badge-small';
-            const planBadge = `<span class="${planClass}">${planUpper}</span>`;
-
-            let expiryHtml = '';
-            let expiryHtmlMobile = '';
-            if (!c.expiry) {
-                expiryHtml = `<span class="text-muted">Tanpa Expiry</span>`;
-                expiryHtmlMobile = `<span class="text-muted" style="font-size: 11px;"><i class="bi bi-calendar-x me-1"></i>Tanpa Expiry</span>`;
-            } else {
-                const formattedDate = formatExpiryDate(c.expiry);
-                let formattedStr = c.expiry;
-                if (!formattedStr.includes('T') && formattedStr.includes(' ')) {
-                    formattedStr = formattedStr.replace(' ', 'T');
-                }
-                const expiryDate = new Date(formattedStr);
-                const now = new Date();
-                const diffTime = expiryDate - now;
-                
-                if (diffTime > 0) {
-                    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-                    expiryHtml = `
-                        <div class="d-flex flex-column">
-                            <span class="fw-semibold">${formattedDate}</span>
-                            <span class="badge bg-success-soft align-self-start mt-1" style="font-size: 10px;">Sisa ${diffDays} hari</span>
-                        </div>
-                    `;
-                    expiryHtmlMobile = `
-                        <div class="d-flex align-items-center gap-1 flex-wrap">
-                            <span class="badge bg-success-soft align-self-start mt-1" style="font-size: 10px;">Sisa ${diffDays} hari</span>
-                            <button class="btn btn-link p-0 text-primary ms-1 mt-1" style="font-size: 11px;" onclick="openEditExpiry(${c.user_id}, '${c.expiry || ''}')"><i class="bi bi-pencil-square"></i></button>
-                        </div>
-                    `;
-                } else {
-                    expiryHtml = `
-                        <div class="d-flex flex-column">
-                            <span class="text-decoration-line-through text-muted">${formattedDate}</span>
-                            <span class="badge bg-danger-soft align-self-start mt-1" style="font-size: 10px;">Expired</span>
-                        </div>
-                    `;
-                    expiryHtmlMobile = `
-                        <div class="d-flex align-items-center gap-1 flex-wrap">
-                            <span class="badge bg-danger-soft align-self-start mt-1" style="font-size: 10px;">Expired</span>
-                            <button class="btn btn-link p-0 text-primary ms-1 mt-1" style="font-size: 11px;" onclick="openEditExpiry(${c.user_id}, '${c.expiry || ''}')"><i class="bi bi-pencil-square"></i></button>
-                        </div>
-                    `;
-                }
-            }
-
-            const tr = document.createElement('tr');
-            tr.innerHTML = `
-                <td>
-                    <div class="d-flex flex-column gap-1">
-                        <strong style="font-size: 13px;">${c.user_id}</strong>
-                        <div class="d-md-none text-muted" style="font-size: 11px; margin-bottom: 2px;">API: <code>${c.api_id}</code></div>
-                        <div class="d-flex flex-wrap gap-1 align-items-center d-md-none">
-                            ${planBadge}
-                            ${statusBadge}
-                            ${c.worker_id !== -1 ? `<span class="badge bg-light text-dark border px-2 py-0.5" style="font-size: 9px; font-weight: 500;">Node #${c.worker_id}</span>` : ''}
-                        </div>
-                        <div class="d-md-none mt-1">
-                            ${expiryHtmlMobile}
-                        </div>
+        tbody.innerHTML = list.map(c => {
+            const isPro = String(c.plan || '').toLowerCase().includes('pro');
+            const nextPlan = isPro ? 'small' : 'smallpro';
+            const statusPill = c.is_active
+                ? '<span class="status-pill pill-online"><i class="bi bi-circle-fill" style="font-size:7px;"></i> Online</span>'
+                : '<span class="status-pill pill-offline"><i class="bi bi-circle-fill" style="font-size:7px;"></i> Offline</span>';
+            const planBadge = isPro
+                ? '<span class="status-pill pill-blue">SmallPro</span>'
+                : '<span class="status-pill pill-sky">Small</span>';
+            return `<tr>
+                <td class="fw-semibold font-monospace">${c.user_id}</td>
+                <td>${statusPill}</td>
+                <td>${planBadge}</td>
+                <td>${fmtDateWib(c.expiry)}</td>
+                <td class="text-end text-nowrap">
+                    <div class="btn-group btn-group-sm">
+                        <button class="btn btn-outline-primary" title="${c.is_active ? 'Restart' : 'Start'}" onclick="clientAction(${c.user_id}, '${c.is_active ? 'restart' : 'start'}')"><i class="bi ${c.is_active ? 'bi-arrow-repeat' : 'bi-play-fill'}"></i></button>
+                        <button class="btn btn-outline-warning" title="Stop" onclick="clientAction(${c.user_id}, 'stop')"><i class="bi bi-stop-fill"></i></button>
+                        <button class="btn btn-outline-info" title="Ubah ke ${nextPlan.toUpperCase()}" onclick="switchPlan(${c.user_id}, '${nextPlan}')"><i class="bi bi-arrow-left-right"></i></button>
+                        <button class="btn btn-outline-secondary" title="Atur Expiry" onclick="openExpiryModal(${c.user_id}, '${c.expiry || ''}')"><i class="bi bi-calendar-event"></i></button>
+                        <button class="btn btn-outline-success" title="Kirim DM" onclick="openDmModal(${c.user_id})"><i class="bi bi-chat-dots"></i></button>
+                        <button class="btn btn-outline-danger" title="Hapus Permanen" onclick="clientAction(${c.user_id}, 'delete')"><i class="bi bi-trash"></i></button>
                     </div>
                 </td>
-                <td class="d-none d-md-table-cell"><code>${c.api_id}</code></td>
-                <td class="d-none d-md-table-cell">${planBadge}</td>
-                <td class="d-none d-md-table-cell">${statusBadge}</td>
-                <td class="d-none d-md-table-cell">
-                    <div class="d-flex align-items-center gap-2">
-                        ${expiryHtml}
-                        <button class="btn-action-round" onclick="openEditExpiry(${c.user_id}, '${c.expiry || ''}')"><i class="bi bi-calendar-event"></i></button>
+            </tr>`;
+        }).join('');
+    }
+
+    async function clientAction(uid, action) {
+        if (action === 'delete' && !confirm(`Hapus permanen client ${uid}?`)) return;
+        const r = await postForm('/api/clients/action', { user_id: uid, action });
+        if (r) { showToast(r.message, r.success); loadClients(); loadStats(); }
+    }
+
+    async function switchPlan(uid, plan) {
+        const r = await postForm('/api/clients/plan', { user_id: uid, plan });
+        if (r) { showToast(r.message, r.success); loadClients(); loadStats(); }
+    }
+
+    async function bulkRestart(mode) {
+        const msg = mode === 'all' ? 'Restart seluruh client userbot sekarang?' : 'Start semua client yang sedang offline?';
+        if (!confirm(msg)) return;
+        showToast('Memproses bulk start/restart...', true);
+        const r = await postForm('/api/clients/bulk_restart', { mode });
+        if (r) { showToast(r.message, r.success); loadClients(); loadStats(); }
+    }
+
+    // ==================== PREM & REVOKED ====================
+    async function loadPrem() {
+        try {
+            const res = await fetch('/api/prem');
+            if (res.status === 401) { window.location.href = '/login'; return; }
+            const data = await res.json();
+            const tbody = document.getElementById('premTbody');
+            const prem = data.prem || [];
+            if (!prem.length) {
+                tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted py-4">Belum ada user prem.</td></tr>';
+            } else {
+                tbody.innerHTML = prem.map(p => {
+                    const isPro = String(p.plan || '').toLowerCase().includes('pro');
+                    const ubotStatus = p.is_online
+                        ? '<span class="status-pill pill-online">Online</span>'
+                        : (p.has_ubot ? '<span class="status-pill pill-offline">Terpasang (Off)</span>' : '<span class="status-pill pill-gray">Belum Pasang</span>');
+                    return `<tr>
+                        <td class="fw-semibold font-monospace">${p.user_id}</td>
+                        <td><span class="status-pill ${isPro ? 'pill-blue' : 'pill-sky'}">${isPro ? 'SmallPro' : 'Small'}</span></td>
+                        <td>${ubotStatus}</td>
+                        <td>${fmtDateWib(p.expiry)}</td>
+                        <td class="text-end">
+                            <button class="btn btn-sm btn-outline-danger" onclick="removePrem(${p.user_id})"><i class="bi bi-x-lg"></i> Cabut</button>
+                        </td>
+                    </tr>`;
+                }).join('');
+            }
+
+            const revBox = document.getElementById('revokedList');
+            const rev = data.revoked || [];
+            if (!rev.length) {
+                revBox.innerHTML = '<div class="text-center py-3 text-muted">Tidak ada sesi revoked.</div>';
+            } else {
+                revBox.innerHTML = rev.map(uid => `
+                    <div class="d-flex justify-content-between align-items-center p-2 rounded-3" style="background:#fef2f2;border:1px solid #fecaca;">
+                        <span class="fw-semibold font-monospace text-danger">${uid}</span>
+                        <button class="btn btn-sm btn-outline-blue py-0 px-2" onclick="openActivateModal(${uid})">Aktifkan</button>
                     </div>
-                </td>
-                <td class="d-none d-md-table-cell">${c.worker_id !== -1 ? `<span class="badge bg-light text-dark border px-2 py-1">Node #${c.worker_id}</span>` : '<span class="text-muted">-</span>'}</td>
-                <td class="text-end">
-                    <button class="btn-action-round" title="Start Client" onclick="clientAction(${c.user_id}, 'start')"><i class="bi bi-play-fill"></i></button>
-                    <button class="btn-action-round" title="Stop Client" onclick="clientAction(${c.user_id}, 'stop')"><i class="bi bi-pause-fill"></i></button>
-                    <button class="btn-action-round" title="Restart Client" onclick="clientAction(${c.user_id}, 'restart')"><i class="bi bi-arrow-clockwise"></i></button>
-                    <button class="btn-action-round btn-delete" title="Hapus Client" onclick="clientAction(${c.user_id}, 'delete')"><i class="bi bi-trash-fill"></i></button>
-                </td>
-            `;
-            tbody.appendChild(tr);
-        });
+                `).join('');
+            }
+        } catch (e) { console.error(e); }
     }
 
-    async function executeClientAction(userId, action) {
-        try {
-            const fd = new URLSearchParams();
-            fd.append('user_id', userId);
-            fd.append('action', action);
-            const res = await fetch('/api/clients/action', { method: 'POST', body: fd });
-            const data = await res.json();
-            if (data.success) {
-                showAlert(data.message, 'success', 'Berhasil');
-            } else {
-                showAlert(data.message, 'error', 'Gagal');
-            }
-            loadClients();
-            loadStats();
-        } catch (e) {
-            showAlert(e.message || e, 'error', 'Error');
-        }
+    async function removePrem(uid) {
+        if (!confirm(`Cabut akses prem untuk ${uid}?`)) return;
+        const r = await postForm('/api/prem/remove', { user_id: uid });
+        if (r) { showToast(r.message, r.success); loadPrem(); loadStats(); }
     }
 
-    function clientAction(userId, action) {
-        if (action === 'delete') {
-            showConfirm(`Hapus permanen data userbot ${userId}?`, 'Hapus Client', () => {
-                executeClientAction(userId, action);
-            });
-        } else {
-            executeClientAction(userId, action);
-        }
-    }
-
-    // Indonesian Date Formatter
-    function formatExpiryDate(dateStr) {
-        if (!dateStr) return 'Tanpa Expiry';
-        
-        let formattedStr = dateStr;
-        if (!formattedStr.includes('T') && formattedStr.includes(' ')) {
-            formattedStr = formattedStr.replace(' ', 'T');
-        }
-        
-        try {
-            const date = new Date(formattedStr);
-            if (isNaN(date.getTime())) return dateStr;
-            
-            const days = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
-            const months = [
-                'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 
-                'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
-            ];
-            
-            const dayName = days[date.getDay()];
-            const day = date.getDate();
-            const monthName = months[date.getMonth()];
-            const year = date.getFullYear();
-            const hours = String(date.getHours()).padStart(2, '0');
-            const minutes = String(date.getMinutes()).padStart(2, '0');
-            
-            return `${dayName}, ${day} ${monthName} ${year} - ${hours}:${minutes}`;
-        } catch (e) {
-            return dateStr;
-        }
-    }
-
-    // Modal Edit Expiry
-    const modalEditExpiryObj = new bootstrap.Modal(document.getElementById('modalEditExpiry'));
-    function openEditExpiry(userId, currentExpiry) {
-        document.getElementById('expiry-user-id').value = userId;
-        
-        let val = '';
-        if (currentExpiry) {
-            let formattedStr = currentExpiry;
-            if (!formattedStr.includes('T') && formattedStr.includes(' ')) {
-                formattedStr = formattedStr.replace(' ', 'T');
-            }
-            try {
-                const date = new Date(formattedStr);
-                if (!isNaN(date.getTime())) {
-                    const yyyy = date.getFullYear();
-                    const mm = String(date.getMonth() + 1).padStart(2, '0');
-                    const dd = String(date.getDate()).padStart(2, '0');
-                    const hh = String(date.getHours()).padStart(2, '0');
-                    const min = String(date.getMinutes()).padStart(2, '0');
-                    val = `${yyyy}-${mm}-${dd}T${hh}:${min}`;
-                }
-            } catch (e) {
-                val = '';
-            }
-        }
-        
-        document.getElementById('expiry-date-input').value = val;
-        modalEditExpiryObj.show();
-    }
-
-    document.getElementById('edit-expiry-form').addEventListener('submit', async function(e) {
-        e.preventDefault();
-        const userId = document.getElementById('expiry-user-id').value;
-        const expiry = document.getElementById('expiry-date-input').value;
-        try {
-            const fd = new URLSearchParams();
-            fd.append('user_id', userId);
-            fd.append('expiry_date', expiry);
-            const res = await fetch('/api/clients/expiry', { method: 'POST', body: fd });
-            const data = await res.json();
-            modalEditExpiryObj.hide();
-            if (data.success) {
-                showAlert(data.message, 'success', 'Masa Aktif Diperbarui');
-            } else {
-                showAlert(data.message, 'error', 'Gagal Memperbarui');
-            }
-            loadClients();
-        } catch (e) {
-            showAlert(e.message || e, 'error', 'Error');
-        }
-    });
-
-    // Modal Add Client
-    const modalAddClientObj = new bootstrap.Modal(document.getElementById('modalAddClient'));
-    document.getElementById('add-client-form').addEventListener('submit', async function(e) {
-        e.preventDefault();
-        const userId = document.getElementById('new_user_id').value;
-        const apiId = document.getElementById('new_api_id').value;
-        const apiHash = document.getElementById('new_api_hash').value;
-        const session = document.getElementById('new_session').value;
-        
-        try {
-            const fd = new URLSearchParams();
-            fd.append('user_id', userId);
-            fd.append('api_id', apiId);
-            fd.append('api_hash', apiHash);
-            fd.append('session_string', session);
-            
-            const res = await fetch('/api/clients/add', { method: 'POST', body: fd });
-            const data = await res.json();
-            modalAddClientObj.hide();
-            if (data.success) {
-                showAlert(data.message, 'success', 'Akun Ditambahkan');
-            } else {
-                showAlert(data.message, 'error', 'Gagal Menambahkan');
-            }
-            document.getElementById('add-client-form').reset();
-            loadClients();
-            loadStats();
-        } catch (e) {
-            showAlert(e.message || e, 'error', 'Error');
-        }
-    });
-
-    // Search filtration
-    document.getElementById('search-clients').addEventListener('input', function(e) {
-        const query = e.target.value.toLowerCase().trim();
-        const filtered = allClients.filter(c => 
-            c.user_id.toString().includes(query) || 
-            (c.plan && c.plan.toLowerCase().includes(query)) ||
-            (c.expiry && c.expiry.toLowerCase().includes(query))
-        );
-        renderClients(filtered);
-    });
-
-    // Load Suggestions
+    // ==================== SUGGESTIONS ====================
     async function loadSuggestions() {
-        const container = document.getElementById('suggestions-container');
         try {
             const res = await fetch('/api/suggestions');
-            if (!res.ok) return;
-            const data = await res.json();
-            
-            container.innerHTML = '';
-            if (data.length === 0) {
-                container.innerHTML = '<div class="col-12 text-center text-muted py-5">Kotak saran kosong.</div>';
+            if (res.status === 401) { window.location.href = '/login'; return; }
+            const list = await res.json();
+            const box = document.getElementById('suggestionsContainer');
+            if (!list.length) {
+                box.innerHTML = '<div class="col-12 text-center text-muted py-4">Kotak saran masih kosong.</div>';
                 return;
             }
-
-            data.forEach((s, idx) => {
-                const card = document.createElement('div');
-                card.className = 'col-md-4 col-sm-6 mb-2';
-                
-                let isDict = typeof s === 'object' && s !== null;
-                let text = isDict ? s.text : s;
-                let id = isDict ? s.id : s;
-                let ticketId = isDict ? s.ticket_id : '';
-                let userId = isDict ? s.user_id : null;
-                let userName = isDict ? s.user_name : 'Unknown';
-                let username = isDict ? s.username : null;
-
-                const ticketLabel = ticketId ? `#${ticketId}` : `Saran #${idx + 1}`;
-                const usernameText = username ? ` (@${username})` : '';
-                const senderHtml = userId 
-                    ? `<span class="text-secondary fw-semibold">${userName}</span>${usernameText}<br><code class="text-muted" style="font-size: 10px;">ID: ${userId}</code>`
-                    : `<span class="text-muted">Anonim</span>`;
-
-                card.innerHTML = `
-                    <div class="card suggestion-card p-3 h-100 d-flex flex-column justify-content-between shadow-sm border-0" style="border-radius: 12px; transition: all 0.3s ease;">
+            box.innerHTML = list.map(s => `
+                <div class="col-md-6">
+                    <div class="p-3 rounded-3 h-100 d-flex flex-column justify-content-between" style="background:#f8fbff;border:1px solid #dbeafe;">
                         <div>
-                            <div class="d-flex justify-content-between align-items-start mb-2">
-                                <span class="badge bg-primary-soft text-primary fs-9 px-2 py-1">${ticketLabel}</span>
-                                <i class="bi bi-chat-left-quote text-primary opacity-50 fs-5"></i>
+                            <div class="d-flex justify-content-between align-items-center mb-2">
+                                <span class="status-pill pill-blue">#${escapeHtml(s.ticket_id || 'saran')}</span>
+                                <span class="small text-muted font-monospace">UID: ${s.user_id}</span>
                             </div>
-                            <p class="mb-3 text-dark fs-7" style="white-space: pre-wrap; font-style: italic; line-height: 1.4;">"${text}"</p>
+                            <div class="mb-3" style="font-size:13.5px;white-space:pre-wrap;">${escapeHtml(s.text)}</div>
                         </div>
-                        <div>
-                            <div class="border-top pt-2 mb-2" style="font-size: 11px;">
-                                <div class="text-muted mb-1" style="font-size: 9px; text-transform: uppercase; letter-spacing: 0.5px;">Pengirim:</div>
-                                <div>${senderHtml}</div>
-                            </div>
-                            <div class="d-flex justify-content-between align-items-center border-top pt-2">
-                                ${userId ? `<button class="btn btn-primary-soft btn-sm py-1 px-2 fs-8 border-0" onclick="replySuggestion('${id}', '${encodeURIComponent(text)}', '${userId}', '${encodeURIComponent(userName)}')"><i class="bi bi-reply-fill me-1"></i>Balas</button>` : '<span></span>'}
-                                <button class="btn btn-outline-danger btn-sm py-1 px-2 border-0 fs-8" onclick="deleteSuggestion('${id}')"><i class="bi bi-trash3 me-1"></i>Hapus</button>
-                            </div>
+                        <div class="d-flex justify-content-end gap-2">
+                            <button class="btn btn-sm btn-outline-blue" onclick="openReplyModal('${escapeHtml(s.id)}', ${s.user_id})"><i class="bi bi-reply-fill me-1"></i> Balas</button>
+                            <button class="btn btn-sm btn-outline-danger" onclick="deleteSuggestion('${escapeHtml(s.id)}')"><i class="bi bi-trash"></i></button>
                         </div>
                     </div>
-                `;
-                container.appendChild(card);
+                </div>
+            `).join('');
+        } catch (e) { console.error(e); }
+    }
+
+    async function deleteSuggestion(id) {
+        if (!confirm('Hapus saran ini?')) return;
+        const r = await postForm('/api/suggestions/delete', { id });
+        if (r) { showToast(r.message, r.success); loadSuggestions(); }
+    }
+
+    // ==================== LIVE LOGS WS ====================
+    function connectLogsWs() {
+        if (wsConn && wsConn.readyState === WebSocket.OPEN) return;
+        const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const badge = document.getElementById('wsStatus');
+        badge.className = 'status-pill pill-sky';
+        badge.textContent = 'Connecting...';
+        wsConn = new WebSocket(`${proto}//${location.host}/ws/logs`);
+        wsConn.onopen = () => {
+            badge.className = 'status-pill pill-online';
+            badge.textContent = 'Live Connected';
+        };
+        wsConn.onmessage = (ev) => {
+            if (logPaused) return;
+            logBuffer.push(ev.data);
+            if (logBuffer.length > 350) logBuffer.shift();
+            renderLogs();
+        };
+        wsConn.onclose = () => {
+            badge.className = 'status-pill pill-offline';
+            badge.textContent = 'Disconnected';
+        };
+    }
+
+    function renderLogs() {
+        const q = (document.getElementById('logFilter').value || '').toLowerCase();
+        const term = document.getElementById('logTerminal');
+        const filtered = q ? logBuffer.filter(l => l.toLowerCase().includes(q)) : logBuffer;
+        term.innerHTML = filtered.map(line => {
+            const low = line.toLowerCase();
+            const cls = low.includes('error') ? 'log-err' : (low.includes('warn') ? 'log-warn' : 'log-info');
+            return `<div class="log-line ${cls}">${escapeHtml(line)}</div>`;
+        }).join('') || '<div class="text-muted">Menunggu log masuk...</div>';
+        term.scrollTop = term.scrollHeight;
+    }
+
+    function togglePauseLog() {
+        logPaused = !logPaused;
+        document.getElementById('btnPauseLog').innerHTML = logPaused ? '<i class="bi bi-play-fill"></i> Resume' : '<i class="bi bi-pause-fill"></i> Pause';
+    }
+
+    function clearLogs() {
+        logBuffer = [];
+        renderLogs();
+    }
+
+    // ==================== MODALS & FORMS ====================
+    function openActivateModal(prefillUid = '') {
+        document.getElementById('actUid').value = prefillUid;
+        new bootstrap.Modal(document.getElementById('activateModal')).show();
+    }
+
+    function openAddSessionModal() {
+        new bootstrap.Modal(document.getElementById('addSessionModal')).show();
+    }
+
+    function openExpiryModal(uid, currentIso) {
+        document.getElementById('expUid').value = uid;
+        document.getElementById('expUidLabel').textContent = uid;
+        const dt = currentIso ? new Date(currentIso) : new Date(Date.now() + 30 * 86400000);
+        setDatetimeLocalWib(dt);
+        new bootstrap.Modal(document.getElementById('expiryModal')).show();
+    }
+
+    function setDatetimeLocalWib(dateObj) {
+        const wib = new Date(dateObj.getTime() + 7 * 3600000);
+        document.getElementById('expDateInput').value = wib.toISOString().slice(0, 16);
+    }
+
+    function setExpOffsetDays(days) {
+        const target = days === 0 ? new Date(Date.now() - 60000) : new Date(Date.now() + days * 86400000);
+        setDatetimeLocalWib(target);
+    }
+
+    function openDmModal(uid) {
+        document.getElementById('dmModalMode').value = 'dm';
+        document.getElementById('dmModalUid').value = uid;
+        document.getElementById('dmModalUidLabel').textContent = uid;
+        document.getElementById('dmModalTitle').textContent = 'Kirim Pesan DM ke User';
+        document.getElementById('dmModalText').value = '';
+        new bootstrap.Modal(document.getElementById('dmModal')).show();
+    }
+
+    function openReplyModal(saranId, uid) {
+        document.getElementById('dmModalMode').value = 'reply';
+        document.getElementById('dmModalSaranId').value = saranId;
+        document.getElementById('dmModalUid').value = uid;
+        document.getElementById('dmModalUidLabel').textContent = uid;
+        document.getElementById('dmModalTitle').textContent = 'Balas Saran Pengguna';
+        document.getElementById('dmModalText').value = '';
+        new bootstrap.Modal(document.getElementById('dmModal')).show();
+    }
+
+    document.getElementById('activateForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const r = await postForm('/api/clients/activate', {
+            user_id: document.getElementById('actUid').value,
+            plan: document.getElementById('actPlan').value,
+            days: document.getElementById('actDays').value
+        });
+        if (r) {
+            showToast(r.message, r.success);
+            bootstrap.Modal.getInstance(document.getElementById('activateModal'))?.hide();
+            refreshAll();
+        }
+    });
+
+    document.getElementById('expiryForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const r = await postForm('/api/clients/expiry', {
+            user_id: document.getElementById('expUid').value,
+            expiry_date: document.getElementById('expDateInput').value
+        });
+        if (r) {
+            showToast(r.message, r.success);
+            bootstrap.Modal.getInstance(document.getElementById('expiryModal'))?.hide();
+            loadClients(); loadStats();
+        }
+    });
+
+    document.getElementById('addSessionForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const r = await postForm('/api/clients/add', {
+            user_id: document.getElementById('addUid').value,
+            api_id: document.getElementById('addApiId').value,
+            api_hash: document.getElementById('addApiHash').value.trim(),
+            session_string: document.getElementById('addSessionStr').value.trim()
+        });
+        if (r) {
+            showToast(r.message, r.success);
+            bootstrap.Modal.getInstance(document.getElementById('addSessionModal'))?.hide();
+            loadClients(); loadStats();
+        }
+    });
+
+    document.getElementById('dmModalForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const mode = document.getElementById('dmModalMode').value;
+        const uid = document.getElementById('dmModalUid').value;
+        const text = document.getElementById('dmModalText').value.trim();
+        let r;
+        if (mode === 'reply') {
+            r = await postForm('/api/suggestions/reply', {
+                saran_id: document.getElementById('dmModalSaranId').value,
+                user_id: uid,
+                reply_text: text
             });
-        } catch(e) {
-            console.error(e);
+        } else {
+            r = await postForm('/api/clients/send_dm', { user_id: uid, text });
         }
-    }
-
-    async function executeDeleteSuggestion(id) {
-        try {
-            const fd = new URLSearchParams();
-            fd.append('id', id);
-            const res = await fetch('/api/suggestions/delete', { method: 'POST', body: fd });
-            const data = await res.json();
-            if (data.success) {
-                showAlert(data.message, 'success', 'Saran Dihapus');
-            } else {
-                showAlert(data.message, 'error', 'Gagal Menghapus');
-            }
-            loadSuggestions();
-        } catch(e) {
-            showAlert(e.message || e, 'error', 'Error');
+        if (r) {
+            showToast(r.message, r.success);
+            bootstrap.Modal.getInstance(document.getElementById('dmModal'))?.hide();
         }
-    }
+    });
 
-    function deleteSuggestion(id) {
-        showConfirm("Hapus saran ini secara permanen?", "Hapus Saran", () => {
-            executeDeleteSuggestion(id);
-        });
-    }
-
-    // Modal Reply Suggestion Form Actions
-    const modalReplyObj = new bootstrap.Modal(document.getElementById('modalReplySuggestion'));
-
-    function replySuggestion(id, text, userId, userName) {
-        document.getElementById('reply-saran-id').value = id;
-        document.getElementById('reply-user-id').value = userId;
-        document.getElementById('reply-user-name-label').innerText = decodeURIComponent(userName);
-        document.getElementById('reply-saran-text-preview').innerText = decodeURIComponent(text);
-        document.getElementById('reply-message-input').value = '';
-        modalReplyObj.show();
-    }
-
-    document.getElementById('reply-suggestion-form').addEventListener('submit', async function(e) {
+    document.getElementById('broadcastForm').addEventListener('submit', async (e) => {
         e.preventDefault();
-        const saranId = document.getElementById('reply-saran-id').value;
-        const userId = document.getElementById('reply-user-id').value;
-        const replyText = document.getElementById('reply-message-input').value;
-        
-        try {
-            const fd = new URLSearchParams();
-            fd.append('saran_id', saranId);
-            fd.append('user_id', userId);
-            fd.append('reply_text', replyText);
-            
-            const res = await fetch('/api/suggestions/reply', { method: 'POST', body: fd });
-            const data = await res.json();
-            modalReplyObj.hide();
-            if (data.success) {
-                showAlert(data.message, 'success', 'Balasan Terkirim');
-            } else {
-                showAlert(data.message, 'error', 'Gagal Mengirim Balasan');
-            }
-        } catch (e) {
-            showAlert(e.message || e, 'error', 'Error');
-        }
+        if (!confirm('Kirim broadcast sekarang?')) return;
+        const r = await postForm('/api/broadcast', {
+            type: document.getElementById('bcType').value,
+            message: document.getElementById('bcMessage').value.trim()
+        });
+        if (r) { showToast(r.message, r.success); document.getElementById('bcMessage').value = ''; }
     });
 
-    // Broadcast
-    document.getElementById('broadcast-form').addEventListener('submit', async function(e) {
+    document.getElementById('directDmForm').addEventListener('submit', async (e) => {
         e.preventDefault();
-        const bcType = document.querySelector('input[name="bc_type"]:checked').value;
-        const text = document.getElementById('bc_message').value;
-        try {
-            const fd = new URLSearchParams();
-            fd.append('type', bcType);
-            fd.append('text', text);
-            const res = await fetch('/api/broadcast', { method: 'POST', body: fd });
-            const data = await res.json();
-            if (data.success) {
-                showAlert(data.message, 'success', 'Broadcast Dikirim');
-            } else {
-                showAlert(data.message, 'error', 'Gagal Broadcast');
-            }
-            document.getElementById('bc_message').value = '';
-        } catch(e) {
-            showAlert(e.message || e, 'error', 'Error');
-        }
+        const r = await postForm('/api/clients/send_dm', {
+            user_id: document.getElementById('dmPageUid').value,
+            text: document.getElementById('dmPageText').value.trim()
+        });
+        if (r) { showToast(r.message, r.success); if (r.success) document.getElementById('dmPageText').value = ''; }
     });
 
-    // WebSocket Logs
-    let socket;
-    function connectLogs() {
-        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const wsUrl = `${protocol}//${window.location.host}/ws/logs`;
-        const logsArea = document.getElementById('logs-area');
-        
-        socket = new WebSocket(wsUrl);
-        socket.onopen = () => {
-            logsArea.innerHTML = '<div class="text-success">[System] Sukses tersambung ke Live Logs. Mengalirkan log...</div>';
-        };
-        socket.onmessage = (event) => {
-            const data = JSON.parse(event.data);
-            const entry = document.createElement('div');
-            
-            let logClass = "log-INFO";
-            if (data.includes("WARNING") || data.includes("WARN")) logClass = "log-WARNING";
-            else if (data.includes("ERROR") || data.includes("CRITICAL")) logClass = "log-ERROR";
-            
-            entry.className = `log-entry ${logClass}`;
-            entry.innerText = data;
-            logsArea.appendChild(entry);
-            
-            while (logsArea.children.length > 500) {
-                logsArea.removeChild(logsArea.firstChild);
-            }
-            if (document.getElementById('autoscroll-logs').checked) {
-                logsArea.scrollTop = logsArea.scrollHeight;
-            }
-        };
-        socket.onclose = () => {
-            const entry = document.createElement('div');
-            entry.className = "text-danger mt-2";
-            entry.innerText = "[System] Sambungan logs terputus. Mencoba menyambung kembali dalam 5 detik...";
-            logsArea.appendChild(entry);
-            setTimeout(connectLogs, 5000);
-        };
+    function copyTunnelUrl() {
+        const txt = document.getElementById('ovTunnelUrl').textContent;
+        navigator.clipboard?.writeText(txt).then(() => showToast('URL Portal disalin!', true));
     }
 
-    document.getElementById('btn-clear-logs').addEventListener('click', () => {
-        document.getElementById('logs-area').innerHTML = '<div class="text-muted">[System] Konsol dibersihkan.</div>';
-    });
+    async function logout() {
+        await fetch('/api/auth/logout', { method: 'POST' });
+        window.location.href = '/login';
+    }
 
-    // Logout
-    document.getElementById('btn-logout').addEventListener('click', () => {
-        showConfirm("Apakah Anda yakin ingin logout dari dashboard?", "Logout", async () => {
-            try {
-                await fetch('/api/auth/logout', { method: 'POST' });
-                window.location.href = '/login';
-            } catch(e) {
-                showAlert(e.message || e, 'error', 'Error');
-            }
-        });
-    });
+    function refreshAll() {
+        loadStats();
+        if (document.getElementById('tab-clients').classList.contains('active')) loadClients();
+        if (document.getElementById('tab-prem').classList.contains('active')) loadPrem();
+        if (document.getElementById('tab-suggestions').classList.contains('active')) loadSuggestions();
+    }
 
-    // Initial load
+    // Init
     loadStats();
-    setInterval(loadStats, 5000);
-
-    document.getElementById('tab-overview').addEventListener('click', loadStats);
-    document.getElementById('tab-clients').addEventListener('click', loadClients);
-    document.getElementById('tab-suggestions').addEventListener('click', loadSuggestions);
-    
-    // Connect WebSocket
-    connectLogs();
-
-    // Responsive Sidebar Toggler
-    const sidebar = document.getElementById('sidebar');
-    const overlay = document.getElementById('sidebar-overlay');
-    const collapseBtn = document.getElementById('sidebarCollapse');
-
-    if (collapseBtn) {
-        collapseBtn.addEventListener('click', function() {
-            sidebar.classList.toggle('active');
-            overlay.classList.toggle('active');
-        });
-    }
-
-    if (overlay) {
-        overlay.addEventListener('click', function() {
-            sidebar.classList.remove('active');
-            overlay.classList.remove('active');
-        });
-    }
-
-    // Close sidebar on link clicks on mobile
-    document.querySelectorAll('#sidebar .nav-link').forEach(link => {
-        link.addEventListener('click', () => {
-            if (window.innerWidth < 992) {
-                sidebar.classList.remove('active');
-                overlay.classList.remove('active');
-            }
-        });
-    });
+    setInterval(loadStats, 15000);
 </script>
 </body>
 </html>
