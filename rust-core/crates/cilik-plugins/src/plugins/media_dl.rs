@@ -9,6 +9,488 @@ use tokio::io::AsyncWriteExt;
 const NAZE_BASE: &str = "https://api.naze.biz.id";
 const MAX_VIDEO_DL_BYTES: usize = 150 * 1024 * 1024; // 150 MiB
 const MAX_IMAGE_DL_BYTES: usize = 25 * 1024 * 1024; // 25 MiB
+const CHROME_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+const ANDROID_VR_UA: &str = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
+const IOS_YT_UA: &str = "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)";
+
+#[derive(Debug, Clone)]
+pub struct YouTubeSearchItem {
+    pub video_id: String,
+    pub title: String,
+    pub channel: String,
+    pub duration: String,
+    pub thumbnail: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct YouTubeStreamInfo {
+    pub video_id: String,
+    pub title: String,
+    pub channel: String,
+    pub duration_secs: u64,
+    pub thumbnail: String,
+    pub video_url: Option<String>,
+    pub audio_url: Option<String>,
+    pub user_agent: String,
+}
+
+/// Extract an 11-character YouTube video ID from any standard YouTube URL format.
+pub fn extract_youtube_video_id(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if trimmed.len() == 11
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return None; // Plain 11-char word should still be treated as search query, not ID
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if !low.contains("youtube.com") && !low.contains("youtu.be") {
+        return None;
+    }
+
+    let take_id = |s: &str| -> Option<String> {
+        let id: String = s
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect();
+        if id.len() == 11 {
+            Some(id)
+        } else {
+            None
+        }
+    };
+
+    for marker in ["v=", "youtu.be/", "/shorts/", "/live/", "/embed/"] {
+        if let Some(pos) = low.find(marker) {
+            let after = &trimmed[pos + marker.len()..];
+            if let Some(id) = take_id(after) {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
+/// Parse high-res direct image URLs (`murl`) from Bing Images search HTML.
+pub fn extract_bing_image_urls(html: &str, limit: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for (prefix, end_delim) in [
+        ("murl&quot;:&quot;", "&quot;"),
+        ("\"murl\":\"", "\""),
+    ] {
+        let mut rest = html;
+        while let Some(pos) = rest.find(prefix) {
+            let after = &rest[pos + prefix.len()..];
+            let Some(end) = after.find(end_delim) else {
+                break;
+            };
+            let raw = after[..end]
+                .replace("&amp;", "&")
+                .replace("\\/", "/")
+                .replace("\\u0026", "&");
+            let low = raw.to_ascii_lowercase();
+            let valid = raw.starts_with("https://")
+                && raw.len() <= 450
+                && !low.contains(".svg")
+                && !low.contains(".gif")
+                && !low.contains("data:image")
+                && (low.contains(".jpg")
+                    || low.contains(".jpeg")
+                    || low.contains(".png")
+                    || low.contains(".webp")
+                    || low.contains("pinimg.com")
+                    || low.contains("bing.net")
+                    || low.contains("unsplash.com"));
+            if valid && !out.contains(&raw) {
+                out.push(raw);
+                if out.len() >= limit {
+                    return out;
+                }
+            }
+            rest = &after[end + end_delim.len()..];
+        }
+    }
+    out
+}
+
+/// Search images directly via Bing Images (zero API key!) with Wikimedia Commons fallback.
+pub async fn search_images(http: &reqwest::Client, query: &str, limit: usize) -> Vec<String> {
+    let clean_q = query.trim();
+    if clean_q.is_empty() {
+        return Vec::new();
+    }
+
+    // 1. Primary: Bing Images HTML (fast, high-res, zero API key)
+    if let Ok(resp) = http
+        .get("https://www.bing.com/images/search")
+        .query(&[("q", clean_q), ("form", "HDRSC2"), ("first", "1")])
+        .header("User-Agent", CHROME_UA)
+        .header("Accept-Language", "en-US,en;q=0.9,id;q=0.8")
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(html) = resp.text().await {
+                let urls = extract_bing_image_urls(&html, limit);
+                if !urls.is_empty() {
+                    return urls;
+                }
+            }
+        }
+    }
+
+    // 2. Fallback: Wikimedia Commons API (free, zero API key)
+    if let Ok(resp) = http
+        .get("https://commons.wikimedia.org/w/api.php")
+        .query(&[
+            ("action", "query"),
+            ("generator", "search"),
+            ("gsrsearch", clean_q),
+            ("gsrnamespace", "6"),
+            ("gsrlimit", "15"),
+            ("prop", "imageinfo"),
+            ("iiprop", "url"),
+            ("format", "json"),
+        ])
+        .header("User-Agent", "CilikSmallUbot/2.0 (https://t.me/SmallUbot)")
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+    {
+        if let Ok(val) = resp.json::<Value>().await {
+            let mut out = Vec::new();
+            if let Some(pages) = val.pointer("/query/pages").and_then(|v| v.as_object()) {
+                for page in pages.values() {
+                    if let Some(u) = page.pointer("/imageinfo/0/url").and_then(|v| v.as_str()) {
+                        let low = u.to_ascii_lowercase();
+                        if u.starts_with("https://")
+                            && (low.ends_with(".jpg")
+                                || low.ends_with(".jpeg")
+                                || low.ends_with(".png"))
+                            && !out.iter().any(|x| x == u)
+                        {
+                            out.push(u.to_string());
+                            if out.len() >= limit {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if !out.is_empty() {
+                return out;
+            }
+        }
+    }
+
+    Vec::new()
+}
+
+/// Extract balanced JSON object `{...}` starting at the first `{` of `slice`.
+fn extract_balanced_json_object(slice: &str) -> Option<&str> {
+    if !slice.starts_with('{') {
+        return None;
+    }
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut escaped = false;
+    for (idx, ch) in slice.char_indices() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_str = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&slice[..=idx]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Parse `videoRenderer` entries directly from YouTube search HTML (`ytInitialData`).
+pub fn parse_youtube_search_html(html: &str, limit: usize) -> Vec<YouTubeSearchItem> {
+    const MARKER: &str = "\"videoRenderer\":";
+    let mut out = Vec::new();
+    let mut seen = Vec::new();
+    let mut rest = html;
+
+    while let Some(pos) = rest.find(MARKER) {
+        let after = &rest[pos + MARKER.len()..];
+        if let Some(obj_str) = extract_balanced_json_object(after) {
+            if let Ok(v) = serde_json::from_str::<Value>(obj_str) {
+                if let Some(vid_id) = v.get("videoId").and_then(|x| x.as_str()) {
+                    if vid_id.len() == 11 && !seen.iter().any(|s| s == vid_id) {
+                        seen.push(vid_id.to_string());
+                        let title = v
+                            .pointer("/title/runs/0/text")
+                            .or_else(|| v.pointer("/title/simpleText"))
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("YouTube Video")
+                            .to_string();
+                        let channel = v
+                            .pointer("/ownerText/runs/0/text")
+                            .or_else(|| v.pointer("/longBylineText/runs/0/text"))
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("YouTube")
+                            .to_string();
+                        let duration = v
+                            .pointer("/lengthText/simpleText")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("LIVE")
+                            .to_string();
+                        let thumbnail = format!("https://i.ytimg.com/vi/{vid_id}/hqdefault.jpg");
+                        out.push(YouTubeSearchItem {
+                            video_id: vid_id.to_string(),
+                            title,
+                            channel,
+                            duration,
+                            thumbnail,
+                        });
+                        if out.len() >= limit {
+                            break;
+                        }
+                    }
+                }
+            }
+            rest = &after[obj_str.len()..];
+        } else {
+            rest = after;
+        }
+    }
+    out
+}
+
+/// Search YouTube directly (supports both direct YouTube links and free-text search queries; zero API key!).
+pub async fn search_youtube(
+    http: &reqwest::Client,
+    query: &str,
+    limit: usize,
+) -> Vec<YouTubeSearchItem> {
+    let clean = query.trim();
+    if clean.is_empty() {
+        return Vec::new();
+    }
+
+    // 1. Direct YouTube URL → resolve metadata cleanly via oEmbed (instant!)
+    if let Some(vid_id) = extract_youtube_video_id(clean) {
+        let watch_url = format!("https://www.youtube.com/watch?v={vid_id}");
+        let mut title = format!("YouTube Video ({vid_id})");
+        let mut channel = "YouTube".to_string();
+        let mut duration = String::new();
+        if let Ok(resp) = http
+            .get("https://www.youtube.com/oembed")
+            .query(&[("url", watch_url.as_str()), ("format", "json")])
+            .header("User-Agent", CHROME_UA)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+        {
+            if let Ok(val) = resp.json::<Value>().await {
+                if let Some(t) = val.get("title").and_then(|v| v.as_str()) {
+                    title = t.to_string();
+                }
+                if let Some(a) = val.get("author_name").and_then(|v| v.as_str()) {
+                    channel = a.to_string();
+                }
+            }
+        }
+        if let Ok(info) = resolve_youtube_streams(http, &vid_id).await {
+            if !info.title.is_empty() {
+                title = info.title;
+            }
+            if !info.channel.is_empty() {
+                channel = info.channel;
+            }
+            if info.duration_secs > 0 {
+                let mins = info.duration_secs / 60;
+                let secs = info.duration_secs % 60;
+                duration = format!("{mins}:{secs:02}");
+            }
+        }
+        return vec![YouTubeSearchItem {
+            thumbnail: format!("https://i.ytimg.com/vi/{vid_id}/hqdefault.jpg"),
+            video_id: vid_id,
+            title,
+            channel,
+            duration: if duration.is_empty() { "-".to_string() } else { duration },
+        }];
+    }
+
+    // 2. Keyword search via direct YouTube HTML results
+    if let Ok(resp) = http
+        .get("https://www.youtube.com/results")
+        .query(&[("search_query", clean)])
+        .header("User-Agent", CHROME_UA)
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(html) = resp.text().await {
+                return parse_youtube_search_html(&html, limit);
+            }
+        }
+    }
+
+    Vec::new()
+}
+
+/// Resolve direct downloadable video/audio streams from YouTube InnerTube API (`ANDROID_VR` → `IOS` fallback).
+pub async fn resolve_youtube_streams(
+    http: &reqwest::Client,
+    video_id: &str,
+) -> anyhow::Result<YouTubeStreamInfo> {
+    let clients = [
+        (
+            ANDROID_VR_UA,
+            serde_json::json!({
+                "videoId": video_id,
+                "context": {
+                    "client": {
+                        "clientName": "ANDROID_VR",
+                        "clientVersion": "1.60.19",
+                        "androidSdkVersion": 32,
+                        "hl": "en",
+                        "gl": "US"
+                    }
+                }
+            }),
+        ),
+        (
+            IOS_YT_UA,
+            serde_json::json!({
+                "videoId": video_id,
+                "context": {
+                    "client": {
+                        "clientName": "IOS",
+                        "clientVersion": "19.45.4",
+                        "deviceMake": "Apple",
+                        "deviceModel": "iPhone16,2",
+                        "hl": "en",
+                        "gl": "US"
+                    }
+                }
+            }),
+        ),
+    ];
+
+    let mut last_reason = String::from("Tidak dapat mengambil stream YouTube");
+    for (ua, body) in clients {
+        let Ok(resp) = http
+            .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .header("User-Agent", ua)
+            .header("Content-Type", "application/json")
+            .json(&body)
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+        else {
+            continue;
+        };
+        let Ok(val) = resp.json::<Value>().await else {
+            continue;
+        };
+        let status = val
+            .pointer("/playabilityStatus/status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if status != "OK" {
+            if let Some(reason) = val.pointer("/playabilityStatus/reason").and_then(|v| v.as_str()) {
+                last_reason = reason.to_string();
+            }
+            continue;
+        }
+
+        let title = val
+            .pointer("/videoDetails/title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("YouTube Video")
+            .to_string();
+        let channel = val
+            .pointer("/videoDetails/author")
+            .and_then(|v| v.as_str())
+            .unwrap_or("YouTube")
+            .to_string();
+        let duration_secs = val
+            .pointer("/videoDetails/lengthSeconds")
+            .and_then(|v| v.as_str())
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+        let thumbnail = format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg");
+
+        // Pick best muxed H.264/MP4 video stream (fits Telegram cleanly)
+        let mut best_video: Option<(u64, String)> = None;
+        if let Some(formats) = val.pointer("/streamingData/formats").and_then(|v| v.as_array()) {
+            for f in formats {
+                let Some(url) = f.get("url").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let mime = f.get("mimeType").and_then(|v| v.as_str()).unwrap_or("");
+                if !mime.contains("video/mp4") {
+                    continue;
+                }
+                let score = f.get("height").and_then(|v| v.as_u64()).unwrap_or(360);
+                if best_video.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
+                    best_video = Some((score, url.to_string()));
+                }
+            }
+        }
+
+        // Pick best audio/mp4 stream from adaptiveFormats
+        let mut best_audio: Option<(u64, String)> = None;
+        if let Some(adaptive) = val
+            .pointer("/streamingData/adaptiveFormats")
+            .and_then(|v| v.as_array())
+        {
+            for f in adaptive {
+                let Some(url) = f.get("url").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let mime = f.get("mimeType").and_then(|v| v.as_str()).unwrap_or("");
+                if !mime.starts_with("audio/mp4") && !mime.starts_with("audio/webm") {
+                    continue;
+                }
+                let mp4_bonus = if mime.starts_with("audio/mp4") { 1_000_000 } else { 0 };
+                let br = f.get("bitrate").and_then(|v| v.as_u64()).unwrap_or(0);
+                let score = mp4_bonus + br;
+                if best_audio.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
+                    best_audio = Some((score, url.to_string()));
+                }
+            }
+        }
+
+        if best_video.is_some() || best_audio.is_some() {
+            return Ok(YouTubeStreamInfo {
+                video_id: video_id.to_string(),
+                title,
+                channel,
+                duration_secs,
+                thumbnail,
+                video_url: best_video.map(|(_, u)| u),
+                audio_url: best_audio.map(|(_, u)| u),
+                user_agent: ua.to_string(),
+            });
+        }
+    }
+
+    anyhow::bail!("{last_reason}")
+}
 
 fn naze_api_key() -> String {
     std::env::var("NAZE_API_KEY")
@@ -137,19 +619,25 @@ fn collect_urls_recursive(val: &Value, depth: usize, acc: &mut Vec<String>) {
 }
 
 /// Stream remote media directly to disk with a strict maximum byte cap (prevents OOM on 4 GB VPS!).
-async fn download_url_to_temp(
+pub async fn download_url_to_temp_with_ua(
     http: &reqwest::Client,
     url: &str,
     ext: &str,
     max_bytes: usize,
+    custom_ua: Option<&str>,
 ) -> anyhow::Result<tempfile::NamedTempFile> {
     let mut req = http.get(url).timeout(Duration::from_secs(180));
+    if let Some(ua) = custom_ua {
+        req = req.header("User-Agent", ua);
+    }
     if url.contains("tiktok") {
         req = req.header("Referer", "https://www.tiktok.com/");
     } else if url.contains("instagram") {
         req = req.header("Referer", "https://www.instagram.com/");
     } else if url.contains("youtube") || url.contains("googlevideo") {
-        req = req.header("Referer", "https://www.youtube.com/");
+        if custom_ua.is_none() {
+            req = req.header("Referer", "https://www.youtube.com/");
+        }
     }
     let mut resp = req.send().await?;
     if !resp.status().is_success() {
@@ -187,11 +675,16 @@ async fn download_url_to_temp(
     Ok(tmp)
 }
 
-async fn transcode_audio_to_mp3(
-    ctx: &CommandContext<'_>,
-    input: &Path,
+async fn download_url_to_temp(
+    http: &reqwest::Client,
+    url: &str,
+    ext: &str,
+    max_bytes: usize,
 ) -> anyhow::Result<tempfile::NamedTempFile> {
-    let _permit = ctx.mgr.guard().acquire_ffmpeg().await?;
+    download_url_to_temp_with_ua(http, url, ext, max_bytes, None).await
+}
+
+pub async fn transcode_file_to_mp3(input: &Path) -> anyhow::Result<tempfile::NamedTempFile> {
     let out = tempfile::Builder::new().suffix(".mp3").tempfile()?;
     let mut cmd = tokio::process::Command::new("ffmpeg");
     cmd.args([
@@ -217,6 +710,14 @@ async fn transcode_audio_to_mp3(
     Ok(out)
 }
 
+async fn transcode_audio_to_mp3(
+    ctx: &CommandContext<'_>,
+    input: &Path,
+) -> anyhow::Result<tempfile::NamedTempFile> {
+    let _permit = ctx.mgr.guard().acquire_ffmpeg().await?;
+    transcode_file_to_mp3(input).await
+}
+
 /// `.dl <url>` — Download media from TikTok, Instagram, Twitter/X, Facebook, YouTube.
 pub async fn cmd_dl(ctx: &CommandContext<'_>) {
     if !ctx.require_api_quota().await {
@@ -227,6 +728,10 @@ pub async fn cmd_dl(ctx: &CommandContext<'_>) {
             .await;
         return;
     };
+    if extract_youtube_video_id(&url).is_some() {
+        cmd_youtube(ctx, false).await;
+        return;
+    }
     let Some(chat) = ctx.current_peer_ref().await else {
         return;
     };
@@ -391,7 +896,7 @@ pub async fn cmd_dl(ctx: &CommandContext<'_>) {
         .await;
 }
 
-/// `.pic <query>` — Search & send images from Pinterest via Naze search API.
+/// `.pic <query>` — Search & send images directly (Bing Images + Wikimedia fallback; zero external API key).
 pub async fn cmd_pic(ctx: &CommandContext<'_>) {
     if !ctx.require_api_quota().await {
         return;
@@ -412,41 +917,28 @@ pub async fn cmd_pic(ctx: &CommandContext<'_>) {
     };
 
     let http = ctx.mgr.http();
-    let key = naze_api_key();
-    let Ok(resp) = http
-        .get(format!("{NAZE_BASE}/search/pinterest"))
-        .query(&[("query", ctx.cmd.args_raw.as_str()), ("apikey", key.as_str())])
-        .timeout(Duration::from_secs(20))
-        .send()
-        .await
-    else {
-        let _ = status.edit(InputMessage::new().html("❌ Gagal menghubungi API pencarian gambar.")).await;
-        return;
-    };
-    let Ok(val) = resp.json::<Value>().await else {
-        let _ = status.edit(InputMessage::new().html("❌ Respons pencarian tidak valid.")).await;
-        return;
-    };
-
-    let mut urls = Vec::new();
-    collect_urls_recursive(&val, 0, &mut urls);
-    let imgs: Vec<String> = urls
-        .into_iter()
-        .filter(|u| {
-            let l = u.to_ascii_lowercase();
-            l.contains(".jpg") || l.contains(".jpeg") || l.contains(".png") || l.contains("pinimg.com")
-        })
-        .take(3)
-        .collect();
-
+    let imgs = search_images(http, ctx.cmd.args_raw.trim(), 15).await;
     if imgs.is_empty() {
-        let _ = status.edit(InputMessage::new().html("⚠️ Gambar tidak ditemukan.")).await;
+        let _ = status
+            .edit(InputMessage::new().html("⚠️ Gambar tidak ditemukan."))
+            .await;
         return;
     }
 
     let mut sent = 0usize;
     for img_url in imgs {
-        if let Ok(tmp) = download_url_to_temp(http, &img_url, "jpg", MAX_IMAGE_DL_BYTES).await {
+        if sent >= 3 {
+            break;
+        }
+        if let Ok(tmp) = download_url_to_temp_with_ua(
+            http,
+            &img_url,
+            "jpg",
+            MAX_IMAGE_DL_BYTES,
+            Some(CHROME_UA),
+        )
+        .await
+        {
             if let Ok(uploaded) = ctx.client.upload_file(tmp.path()).await {
                 if ctx
                     .client
@@ -468,15 +960,17 @@ pub async fn cmd_pic(ctx: &CommandContext<'_>) {
     }
 }
 
-/// `.vid` / `.video <query>` & `.song` / `.lagu <query>` — YouTube Video & Audio Downloader.
+/// `.vid` / `.video <query>` & `.song` / `.lagu <query>` — Direct YouTube Search + InnerTube Downloader.
 pub async fn cmd_youtube(ctx: &CommandContext<'_>, audio_only: bool) {
     if !ctx.require_api_quota().await {
         return;
     }
     if ctx.cmd.args_raw.is_empty() {
         let cmd = if audio_only { ".song" } else { ".vid" };
-        ctx.reply_html(format!("Usage: <code>{cmd} &lt;judul lagu/video atau link YouTube&gt;</code>"))
-            .await;
+        ctx.reply_html(format!(
+            "Usage: <code>{cmd} &lt;judul lagu/video atau link YouTube&gt;</code>"
+        ))
+        .await;
         return;
     }
     let Some(chat) = ctx.current_peer_ref().await else {
@@ -492,86 +986,63 @@ pub async fn cmd_youtube(ctx: &CommandContext<'_>, audio_only: bool) {
     };
 
     let http = ctx.mgr.http();
-    let key = naze_api_key();
     let query = ctx.cmd.args_raw.trim();
 
-    let (yt_link, title_fallback) = if query.contains("youtu.be/") || query.contains("youtube.com/") {
-        (query.to_string(), "YouTube Media".to_string())
+    let (vid_id, title_fallback) = if let Some(id) = extract_youtube_video_id(query) {
+        (id, "YouTube Media".to_string())
     } else {
-        let Ok(resp) = http
-            .get(format!("{NAZE_BASE}/search/youtube"))
-            .query(&[("query", query), ("apikey", key.as_str())])
-            .timeout(Duration::from_secs(20))
-            .send()
-            .await
-        else {
-            let _ = status.edit(InputMessage::new().html("❌ Gagal mencari di YouTube.")).await;
+        let items = search_youtube(http, query, 3).await;
+        let Some(first) = items.into_iter().next() else {
+            let _ = status
+                .edit(InputMessage::new().html("⚠️ Video YouTube tidak ditemukan."))
+                .await;
             return;
         };
-        let Ok(val) = resp.json::<Value>().await else {
-            let _ = status.edit(InputMessage::new().html("❌ Respons pencarian YouTube tidak valid.")).await;
-            return;
-        };
-        let vid_id = val
-            .pointer("/result/items/0/id/videoId")
-            .or_else(|| val.pointer("/result/0/videoId"))
-            .or_else(|| val.pointer("/result/0/id"))
-            .and_then(|v| v.as_str());
-        let title = val
-            .pointer("/result/items/0/snippet/title")
-            .or_else(|| val.pointer("/result/0/title"))
-            .and_then(|v| v.as_str())
-            .unwrap_or(query)
-            .to_string();
-        let Some(id) = vid_id else {
-            let _ = status.edit(InputMessage::new().html("⚠️ Video YouTube tidak ditemukan.")).await;
-            return;
-        };
-        (format!("https://youtu.be/{id}"), title)
+        (first.video_id, first.title)
     };
 
+    let yt_link = format!("https://youtu.be/{vid_id}");
     let _ = status
         .edit(InputMessage::new().html("⬇️ <code>Mengunduh media YouTube...</code>"))
         .await;
 
-    let mut extracted = ExtractedMedia::default();
-    for ep in ["/download/youtube", "/download/aio2"] {
-        if let Ok(resp) = http
-            .get(format!("{NAZE_BASE}{ep}"))
-            .query(&[("url", yt_link.as_str()), ("apikey", key.as_str())])
-            .timeout(Duration::from_secs(30))
-            .send()
-            .await
-        {
-            if let Ok(val) = resp.json::<Value>().await {
-                let candidate = extract_media_urls(&val);
-                if !candidate.videos.is_empty() || !candidate.audios.is_empty() {
-                    extracted = candidate;
-                    break;
-                }
-            }
+    let stream = match resolve_youtube_streams(http, &vid_id).await {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = status
+                .edit(InputMessage::new().html(format!(
+                    "❌ Gagal mengambil stream YouTube: <code>{}</code>",
+                    escape_html(&e.to_string())
+                )))
+                .await;
+            return;
         }
-    }
+    };
 
-    let title = if extracted.title.is_empty() {
+    let title = if stream.title.is_empty() {
         title_fallback
     } else {
-        extracted.title
+        stream.title
     };
     let safe_title = escape_html(&title);
     let safe_link = escape_html(&yt_link);
 
     if audio_only {
-        let src_url = extracted
-            .audios
-            .first()
-            .or_else(|| extracted.videos.first())
-            .cloned();
-        let Some(dl_url) = src_url else {
-            let _ = status.edit(InputMessage::new().html("❌ Gagal mendapatkan tautan audio.")).await;
+        let Some(dl_url) = stream.audio_url.or(stream.video_url) else {
+            let _ = status
+                .edit(InputMessage::new().html("❌ Gagal mendapatkan tautan audio."))
+                .await;
             return;
         };
-        let raw_tmp = match download_url_to_temp(http, &dl_url, "mp4", MAX_VIDEO_DL_BYTES).await {
+        let raw_tmp = match download_url_to_temp_with_ua(
+            http,
+            &dl_url,
+            "m4a",
+            MAX_VIDEO_DL_BYTES,
+            Some(&stream.user_agent),
+        )
+        .await
+        {
             Ok(t) => t,
             Err(e) => {
                 let _ = status
@@ -601,12 +1072,14 @@ pub async fn cmd_youtube(ctx: &CommandContext<'_>, audio_only: bool) {
                 .send_message(
                     chat,
                     InputMessage::new()
-                        .html(format!("🎵 <b>{safe_title}</b>\n🔗 <a href=\"{safe_link}\">YouTube</a>"))
+                        .html(format!(
+                            "🎵 <b>{safe_title}</b>\n🔗 <a href=\"{safe_link}\">YouTube</a>"
+                        ))
                         .document(uploaded)
                         .attribute(Attribute::Audio {
-                            duration: Duration::from_secs(0),
+                            duration: Duration::from_secs(stream.duration_secs),
                             title: Some(title),
-                            performer: Some("Cilik SmallUbot v2".to_string()),
+                            performer: Some(stream.channel),
                         }),
                 )
                 .await
@@ -616,8 +1089,16 @@ pub async fn cmd_youtube(ctx: &CommandContext<'_>, audio_only: bool) {
                 return;
             }
         }
-    } else if let Some(vid_url) = extracted.videos.first() {
-        match download_url_to_temp(http, vid_url, "mp4", MAX_VIDEO_DL_BYTES).await {
+    } else if let Some(vid_url) = stream.video_url {
+        match download_url_to_temp_with_ua(
+            http,
+            &vid_url,
+            "mp4",
+            MAX_VIDEO_DL_BYTES,
+            Some(&stream.user_agent),
+        )
+        .await
+        {
             Ok(tmp) => {
                 if let Ok(uploaded) = ctx.client.upload_file(tmp.path()).await {
                     if ctx
@@ -625,12 +1106,14 @@ pub async fn cmd_youtube(ctx: &CommandContext<'_>, audio_only: bool) {
                         .send_message(
                             chat,
                             InputMessage::new()
-                                .html(format!("🎬 <b>{safe_title}</b>\n🔗 <a href=\"{safe_link}\">YouTube</a>"))
+                                .html(format!(
+                                    "🎬 <b>{safe_title}</b>\n🔗 <a href=\"{safe_link}\">YouTube</a>"
+                                ))
                                 .document(uploaded)
                                 .attribute(Attribute::Video {
                                     round_message: false,
                                     supports_streaming: true,
-                                    duration: Duration::from_secs(0),
+                                    duration: Duration::from_secs(stream.duration_secs),
                                     w: 0,
                                     h: 0,
                                 }),
@@ -663,6 +1146,35 @@ pub async fn cmd_youtube(ctx: &CommandContext<'_>, audio_only: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extracts_youtube_video_ids_and_bing_image_urls() {
+        assert_eq!(
+            extract_youtube_video_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=10"),
+            Some("dQw4w9WgXcQ".to_string())
+        );
+        assert_eq!(
+            extract_youtube_video_id("https://youtu.be/sF80I-TQiW0?si=abc"),
+            Some("sF80I-TQiW0".to_string())
+        );
+        assert_eq!(
+            extract_youtube_video_id("https://youtube.com/shorts/CLeZyIID9Bo"),
+            Some("CLeZyIID9Bo".to_string())
+        );
+        assert_eq!(extract_youtube_video_id("lofi chill beats"), None);
+
+        let bing_html = r#"foo murl&quot;:&quot;https://i.pinimg.com/736x/ab/cd.jpg&quot; bar murl&quot;:&quot;https://example.com/icon.svg&quot; baz"#;
+        let urls = extract_bing_image_urls(bing_html, 5);
+        assert_eq!(urls, vec!["https://i.pinimg.com/736x/ab/cd.jpg"]);
+
+        let yt_html = r#"prefix "videoRenderer":{"videoId":"sF80I-TQiW0","title":{"runs":[{"text":"Lofi Hip Hop"}]},"ownerText":{"runs":[{"text":"Lofi Girl"}]},"lengthText":{"simpleText":"1:02:03"}} suffix"#;
+        let vids = parse_youtube_search_html(yt_html, 5);
+        assert_eq!(vids.len(), 1);
+        assert_eq!(vids[0].video_id, "sF80I-TQiW0");
+        assert_eq!(vids[0].title, "Lofi Hip Hop");
+        assert_eq!(vids[0].channel, "Lofi Girl");
+        assert_eq!(vids[0].duration, "1:02:03");
+    }
 
     #[test]
     fn extracts_best_video_from_naze_medias() {

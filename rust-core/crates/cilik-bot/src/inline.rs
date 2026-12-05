@@ -4,13 +4,21 @@ use crate::polling::EditTarget;
 use crate::BotManager;
 use chrono_tz::Asia::Jakarta;
 use cilik_plugins::plugins::escape_html;
+use cilik_plugins::plugins::media_dl::{
+    download_url_to_temp_with_ua, resolve_youtube_streams, search_images, search_youtube,
+    transcode_file_to_mp3,
+};
 use cilik_plugins::plugins::utilities::{eval_math_expr, map_unicode_font, to_smallcaps};
+use reqwest::multipart::{Form, Part};
 use serde_json::{json, Value};
 use std::time::Instant;
 use tracing::warn;
 
 const ABOUT_BOT_THUMB: &str = "https://i.imgur.com/zRglRz3.png";
 const ROCKET_THUMB: &str = "https://i.imgur.com/PDaYHd8.png";
+const YT_THUMB: &str = "https://i.imgur.com/7b1Z3yR.png";
+const PIC_THUMB: &str = "https://i.imgur.com/v1XSJ1D.png";
+const MAX_BOT_API_MEDIA_BYTES: usize = 48 * 1024 * 1024; // 48 MiB (Telegram Bot API 50MB cap)
 
 impl BotManager {
     /// Handle all Telegram Bot API `inline_query` requests triggered by userbots (`via @username_bot`).
@@ -329,6 +337,38 @@ impl BotManager {
                 MARKDOWN_GUIDE_HTML,
                 Some(markup),
             )]
+        } else if query.eq_ignore_ascii_case("pic") || query.eq_ignore_ascii_case("image") {
+            let bot_uname = &self.config.username_bot;
+            let mut art = article_result(
+                "pic_usage",
+                "🔍 Image Search",
+                &format!("Usage: @{bot_uname} pic <nama gambar>"),
+                &format!(
+                    "Usage: <code>@{bot_uname} pic &lt;nama gambar&gt;</code> atau <code>@{bot_uname} image &lt;nama gambar&gt;</code>"
+                ),
+                None,
+            );
+            art["thumbnail_url"] = json!(PIC_THUMB);
+            vec![art]
+        } else if let Some(rest) = strip_prefix_ci(query, "pic ")
+            .or_else(|| strip_prefix_ci(query, "image "))
+        {
+            self.build_inline_pic_results(from_id, rest.trim()).await
+        } else if query.eq_ignore_ascii_case("yt") || query.eq_ignore_ascii_case("youtube") {
+            let bot_uname = &self.config.username_bot;
+            let mut art = article_result(
+                "yt_usage",
+                "📥 YouTube Downloader",
+                &format!("Usage: @{bot_uname} yt <judul atau link YouTube>"),
+                &format!("Usage: <code>@{bot_uname} yt &lt;judul atau link YouTube&gt;</code>"),
+                None,
+            );
+            art["thumbnail_url"] = json!(YT_THUMB);
+            vec![art]
+        } else if let Some(rest) = strip_prefix_ci(query, "yt ")
+            .or_else(|| strip_prefix_ci(query, "youtube "))
+        {
+            self.build_inline_yt_results(from_id, rest.trim()).await
         } else if query.starts_with("pdftoimg") {
             let bot_uname = &self.config.username_bot;
             vec![article_result(
@@ -385,6 +425,420 @@ impl BotManager {
                 warn!(query, body = %body, "answerInlineQuery returned error");
             }
         }
+    }
+
+    async fn can_use_inline_media(&self, user_id: i64) -> bool {
+        self.clients.is_online(user_id)
+            || self.config.is_admin(user_id)
+            || self.db.get_ubot(user_id).await.ok().flatten().is_some()
+            || self
+                .db
+                .get_prem()
+                .await
+                .map(|v| v.contains(&user_id))
+                .unwrap_or(false)
+    }
+
+    fn inline_not_member_result(&self) -> Vec<Value> {
+        let bot_uname = &self.config.username_bot;
+        vec![article_result(
+            "not_member",
+            &format!("Anda bukan pengguna @{bot_uname}"),
+            "Silakan aktifkan paket SmallUbot untuk menggunakan fitur ini",
+            &format!("Untuk menggunakan fitur ini, silakan pesan di @{bot_uname}."),
+            None,
+        )]
+    }
+
+    async fn build_inline_pic_results(&self, from_id: i64, search_q: &str) -> Vec<Value> {
+        if !self.can_use_inline_media(from_id).await {
+            return self.inline_not_member_result();
+        }
+        if search_q.is_empty() {
+            return vec![article_result(
+                "pic_empty",
+                "🔍 Image Search",
+                "Masukkan kata kunci gambar yang ingin dicari",
+                "Masukkan nama gambar yang ingin dicari.",
+                None,
+            )];
+        }
+
+        let mut urls = search_images(&self.http, search_q, 30).await;
+        // Prefer standard JPEG/PNG URLs first so Telegram InlineQueryResultPhoto renders reliably
+        urls.sort_by_key(|u| {
+            let l = u.to_ascii_lowercase();
+            if l.contains(".jpg") || l.contains(".jpeg") {
+                0
+            } else if l.contains(".png") {
+                1
+            } else {
+                2
+            }
+        });
+
+        let safe_q = escape_html(search_q);
+        let results: Vec<Value> = urls
+            .into_iter()
+            .take(20)
+            .enumerate()
+            .map(|(i, url)| {
+                json!({
+                    "type": "photo",
+                    "id": format!("pic_{i}"),
+                    "photo_url": url,
+                    "thumbnail_url": url,
+                    "title": search_q,
+                    "caption": format!("Hasil pencarian untuk <code>{safe_q}</code>"),
+                    "parse_mode": "HTML"
+                })
+            })
+            .collect();
+
+        if results.is_empty() {
+            vec![article_result(
+                "pic_none",
+                "Gambar tidak ditemukan",
+                &format!("Tidak ada gambar untuk '{search_q}'"),
+                &format!("⚠️ Gambar <code>{safe_q}</code> tidak ditemukan."),
+                None,
+            )]
+        } else {
+            results
+        }
+    }
+
+    async fn build_inline_yt_results(&self, from_id: i64, search_q: &str) -> Vec<Value> {
+        if !self.can_use_inline_media(from_id).await {
+            return self.inline_not_member_result();
+        }
+        if search_q.is_empty() {
+            return vec![article_result(
+                "yt_empty",
+                "📥 YouTube Downloader",
+                "Masukkan judul video atau link YouTube",
+                "Masukkan judul video atau link YouTube.",
+                None,
+            )];
+        }
+
+        let items = search_youtube(&self.http, search_q, 10).await;
+        if items.is_empty() {
+            let safe_q = escape_html(search_q);
+            return vec![article_result(
+                "yt_none",
+                "Video tidak ditemukan",
+                &format!("Tidak ada hasil YouTube untuk '{search_q}'"),
+                &format!("⚠️ Video YouTube <code>{safe_q}</code> tidak ditemukan."),
+                None,
+            )];
+        }
+
+        items
+            .into_iter()
+            .enumerate()
+            .map(|(i, item)| {
+                let safe_title = escape_html(&item.title);
+                let safe_channel = escape_html(&item.channel);
+                let safe_dur = escape_html(&item.duration);
+                let watch_url = format!("https://www.youtube.com/watch?v={}", item.video_id);
+                let caption = format!(
+                    "<a href=\"{}\">&#8203;</a><a href=\"{watch_url}\">{safe_title}</a>\n\
+                     📢 <b>Channel:</b> {safe_channel}\n\
+                     🧭 <b>Durasi:</b> {safe_dur}",
+                    item.thumbnail
+                );
+                let kb = json!({
+                    "inline_keyboard": [[
+                        {"text": "🎬 Download Video", "callback_data": format!("download_video {}", item.video_id)},
+                        {"text": "🎵 Download Audio", "callback_data": format!("download_audio {}", item.video_id)}
+                    ]]
+                });
+                json!({
+                    "type": "article",
+                    "id": format!("yt_{i}_{}", item.video_id),
+                    "title": item.title,
+                    "description": format!("Channel: {} | Durasi: {}", item.channel, item.duration),
+                    "thumbnail_url": item.thumbnail,
+                    "input_message_content": {
+                        "message_text": caption,
+                        "parse_mode": "HTML",
+                        "disable_web_page_preview": false
+                    },
+                    "reply_markup": kb
+                })
+            })
+            .collect()
+    }
+
+    /// Background handler for inline `@bot yt` `download_video <id>` & `download_audio <id>` callbacks.
+    pub async fn handle_yt_download_callback(
+        &self,
+        actor_id: i64,
+        video_id: String,
+        is_audio: bool,
+        target: EditTarget,
+    ) {
+        let watch_url = format!("https://www.youtube.com/watch?v={video_id}");
+        self.edit_target_html(
+            &target,
+            if is_audio {
+                "🚀 <b>Sedang mengunduh audio YouTube...</b>"
+            } else {
+                "🚀 <b>Sedang mengunduh video YouTube...</b>"
+            },
+            None,
+        )
+        .await;
+
+        let stream = match resolve_youtube_streams(&self.http, &video_id).await {
+            Ok(s) => s,
+            Err(e) => {
+                self.edit_target_html(
+                    &target,
+                    &format!(
+                        "❌ Gagal mengambil stream YouTube: <code>{}</code>\n🔗 <a href=\"{watch_url}\">Buka di YouTube</a>",
+                        escape_html(&e.to_string())
+                    ),
+                    None,
+                )
+                .await;
+                return;
+            }
+        };
+
+        let safe_title = escape_html(&stream.title);
+        let safe_channel = escape_html(&stream.channel);
+        let dur_str = if stream.duration_secs > 0 {
+            format!("{}:{:02}", stream.duration_secs / 60, stream.duration_secs % 60)
+        } else {
+            "-".to_string()
+        };
+        let caption = format!(
+            "<b>🏷 Judul:</b> {safe_title}\n\
+             <b>📢 Channel:</b> {safe_channel}\n\
+             <b>🧭 Durasi:</b> {dur_str}\n\
+             <b>🔗 Tautan:</b> <a href=\"{watch_url}\">YouTube</a>"
+        );
+
+        let (file_bytes, file_name, media_type) = if is_audio {
+            let Some(src_url) = stream.audio_url.as_deref().or(stream.video_url.as_deref()) else {
+                self.edit_target_html(&target, "❌ Tautan audio tidak tersedia.", None)
+                    .await;
+                return;
+            };
+            let raw_tmp = match download_url_to_temp_with_ua(
+                &self.http,
+                src_url,
+                "m4a",
+                MAX_BOT_API_MEDIA_BYTES,
+                Some(&stream.user_agent),
+            )
+            .await
+            {
+                Ok(t) => t,
+                Err(e) => {
+                    self.edit_target_html(
+                        &target,
+                        &format!(
+                            "❌ Gagal mengunduh audio: <code>{}</code>\n🔗 <a href=\"{watch_url}\">Buka di YouTube</a>",
+                            escape_html(&e.to_string())
+                        ),
+                        None,
+                    )
+                    .await;
+                    return;
+                }
+            };
+            // Convert to MP3 if ffmpeg is available; otherwise send native M4A audio cleanly
+            let (bytes, ext) = match transcode_file_to_mp3(raw_tmp.path()).await {
+                Ok(mp3) => (tokio::fs::read(mp3.path()).await.unwrap_or_default(), "mp3"),
+                Err(_) => (tokio::fs::read(raw_tmp.path()).await.unwrap_or_default(), "m4a"),
+            };
+            let clean_name = sanitize_filename(&stream.title, &video_id);
+            (bytes, format!("{clean_name}.{ext}"), "audio")
+        } else {
+            let Some(src_url) = stream.video_url.as_deref() else {
+                self.edit_target_html(&target, "❌ Tautan video tidak tersedia.", None)
+                    .await;
+                return;
+            };
+            let vid_tmp = match download_url_to_temp_with_ua(
+                &self.http,
+                src_url,
+                "mp4",
+                MAX_BOT_API_MEDIA_BYTES,
+                Some(&stream.user_agent),
+            )
+            .await
+            {
+                Ok(t) => t,
+                Err(e) => {
+                    self.edit_target_html(
+                        &target,
+                        &format!(
+                            "❌ Gagal mengunduh video: <code>{}</code>\n🔗 <a href=\"{watch_url}\">Buka di YouTube</a>",
+                            escape_html(&e.to_string())
+                        ),
+                        None,
+                    )
+                    .await;
+                    return;
+                }
+            };
+            let bytes = tokio::fs::read(vid_tmp.path()).await.unwrap_or_default();
+            let clean_name = sanitize_filename(&stream.title, &video_id);
+            (bytes, format!("{clean_name}.mp4"), "video")
+        };
+
+        if file_bytes.is_empty() {
+            self.edit_target_html(&target, "❌ File media kosong.", None).await;
+            return;
+        }
+
+        // 1. Try direct multipart `editMessageMedia` with `attach://media_file`
+        let mut media_obj = json!({
+            "type": media_type,
+            "media": "attach://media_file",
+            "caption": caption,
+            "parse_mode": "HTML"
+        });
+        if media_type == "video" {
+            media_obj["supports_streaming"] = json!(true);
+            if stream.duration_secs > 0 {
+                media_obj["duration"] = json!(stream.duration_secs);
+            }
+        } else {
+            media_obj["title"] = json!(stream.title);
+            media_obj["performer"] = json!(stream.channel);
+            if stream.duration_secs > 0 {
+                media_obj["duration"] = json!(stream.duration_secs);
+            }
+        }
+
+        let mut form = Form::new().text("media", media_obj.to_string()).part(
+            "media_file",
+            Part::bytes(file_bytes.clone()).file_name(file_name.clone()),
+        );
+        form = match &target {
+            EditTarget::Chat { chat_id, message_id } => form
+                .text("chat_id", chat_id.to_string())
+                .text("message_id", message_id.to_string()),
+            EditTarget::Inline(inline_id) => form.text("inline_message_id", inline_id.clone()),
+        };
+
+        let direct_ok = match self
+            .http
+            .post(self.api_url("editMessageMedia"))
+            .multipart(form)
+            .timeout(std::time::Duration::from_secs(120))
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => true,
+            Ok(r) => {
+                let err_txt = r.text().await.unwrap_or_default();
+                warn!(video_id, error = %err_txt, "Direct editMessageMedia failed — trying file_id relay");
+                false
+            }
+            Err(e) => {
+                warn!(video_id, error = %e, "Direct editMessageMedia network error");
+                false
+            }
+        };
+        if direct_ok {
+            return;
+        }
+
+        // 2. Fallback for inline messages: upload to actor_id (or owner_id) to get Telegram `file_id`,
+        // then call `editMessageMedia` using that cached `file_id`, and clean up the temporary PM message.
+        let relay_candidates: Vec<i64> = if actor_id > 0 && actor_id != self.config.owner_id {
+            vec![actor_id, self.config.owner_id]
+        } else {
+            vec![self.config.owner_id]
+        };
+        let (send_method, field_name) = if media_type == "video" {
+            ("sendVideo", "video")
+        } else {
+            ("sendAudio", "audio")
+        };
+
+        for relay_chat in relay_candidates {
+            if relay_chat <= 0 {
+                continue;
+            }
+            let relay_form = Form::new()
+                .text("chat_id", relay_chat.to_string())
+                .part(
+                    field_name,
+                    Part::bytes(file_bytes.clone()).file_name(file_name.clone()),
+                );
+            let Ok(resp) = self
+                .http
+                .post(self.api_url(send_method))
+                .multipart(relay_form)
+                .timeout(std::time::Duration::from_secs(120))
+                .send()
+                .await
+            else {
+                continue;
+            };
+            if !resp.status().is_success() {
+                continue;
+            }
+            let Ok(val) = resp.json::<Value>().await else {
+                continue;
+            };
+            let temp_mid = val.pointer("/result/message_id").and_then(|v| v.as_i64());
+            let file_id = val
+                .pointer(&format!("/result/{field_name}/file_id"))
+                .and_then(|v| v.as_str())
+                .map(String::from);
+
+            if let Some(fid) = file_id {
+                media_obj["media"] = json!(fid);
+                let payload = match &target {
+                    EditTarget::Chat { chat_id, message_id } => json!({
+                        "chat_id": chat_id,
+                        "message_id": message_id,
+                        "media": media_obj
+                    }),
+                    EditTarget::Inline(inline_id) => json!({
+                        "inline_message_id": inline_id,
+                        "media": media_obj
+                    }),
+                };
+                let edited = self
+                    .http
+                    .post(self.api_url("editMessageMedia"))
+                    .json(&payload)
+                    .send()
+                    .await
+                    .map(|r| r.status().is_success())
+                    .unwrap_or(false);
+                if let Some(mid) = temp_mid {
+                    let _ = self
+                        .http
+                        .post(self.api_url("deleteMessage"))
+                        .json(&json!({ "chat_id": relay_chat, "message_id": mid }))
+                        .send()
+                        .await;
+                }
+                if edited {
+                    return;
+                }
+            }
+        }
+
+        self.edit_target_html(
+            &target,
+            &format!(
+                "❌ Gagal mengunggah media ke pesan inline (mungkin melebihi batas 50MB Bot API).\n\
+                 🔗 <a href=\"{watch_url}\">Buka di YouTube</a>"
+            ),
+            None,
+        )
+        .await;
     }
 
     pub async fn handle_calc_callback(&self, cb_id: &str, key: &str, token: &str, target: &EditTarget) {
@@ -613,6 +1067,26 @@ fn build_font_keyboard(owner_uid: i64) -> Value {
             ]
         ]
     })
+}
+
+fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    s.get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(prefix))
+        .map(|_| &s[prefix.len()..])
+}
+
+fn sanitize_filename(title: &str, fallback: &str) -> String {
+    let cleaned: String = title
+        .chars()
+        .filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .take(60)
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 #[cfg(test)]

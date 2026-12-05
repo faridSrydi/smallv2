@@ -1067,6 +1067,32 @@ impl BotManager {
             }
         }
 
+        // 4c. Inline YouTube Download buttons (`download_video <id>` / `download_audio <id>`)
+        if let Some(vid) = data
+            .strip_prefix("download_video ")
+            .or_else(|| data.strip_prefix("download_audio "))
+        {
+            let video_id = vid.trim().to_string();
+            let is_audio = data.starts_with("download_audio ");
+            self.answer_callback(
+                cb_id,
+                if is_audio {
+                    "🎵 Mengunduh audio YouTube..."
+                } else {
+                    "🎬 Mengunduh video YouTube..."
+                },
+                false,
+            )
+            .await;
+            let bot = self.clone();
+            let target_owned = target.clone();
+            tokio::spawn(async move {
+                bot.handle_yt_download_callback(actor_id, video_id, is_audio, target_owned)
+                    .await;
+            });
+            return;
+        }
+
         // 4b. Bot PM Settings (`setting_ubot`), Interactive Notes Manager (`notes_set`, etc.),
         // Live Callback Note Switching (`call_notes_sample`), & Markdown Help Toggle (`mrkdwn_user`/`mrkdwn_back`)
         if self
