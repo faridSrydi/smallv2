@@ -1934,6 +1934,30 @@ impl AppDatabase {
         Ok(out)
     }
 
+    /// Owner-only full reset of all seller & sales collections back to 0 (fresh IDs SLR-0001 / STL-0001).
+    /// Strictly preserves `plan_prices`, userbots/clients, prem access, and buyer expiry dates.
+    pub async fn reset_all_sales_data(&self) -> Result<()> {
+        self.sellers_coll().delete_many(doc! {}).await?;
+        self.seller_activities_coll().delete_many(doc! {}).await?;
+        self.seller_transactions_coll().delete_many(doc! {}).await?;
+        self.seller_settlements_coll().delete_many(doc! {}).await?;
+        self.seller_adjustments_coll().delete_many(doc! {}).await?;
+        self.sales_counters_coll()
+            .delete_many(doc! {
+                "_id": {
+                    "$in": [
+                        "seller_id",
+                        "activity_id",
+                        "transaction_id",
+                        "settlement_id",
+                        "adjustment_id"
+                    ]
+                }
+            })
+            .await?;
+        Ok(())
+    }
+
     /// Owner 1-click "Tandai Lunas Semua" from Admin Portal:
     /// settles all non-settled `Success` transactions into a clean Approved `STL-XXXX` period record.
     pub async fn settle_all_unpaid_direct(&self, seller_id: &str) -> Result<SellerSettlement> {

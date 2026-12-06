@@ -931,6 +931,7 @@
                         <button class="btn btn-sm btn-outline-blue" onclick="exportSalesCsv('sellers')"><i class="bi bi-download me-1"></i> Export Seller (CSV)</button>
                         <button class="btn btn-sm btn-outline-blue" onclick="exportSalesCsv('daily')"><i class="bi bi-file-earmark-spreadsheet me-1"></i> Export Harian</button>
                         <button class="btn btn-sm btn-blue" onclick="exportSalesCsv('transactions')"><i class="bi bi-download me-1"></i> Export Transaksi</button>
+                        <button class="btn btn-sm btn-outline-danger" onclick="resetAllSalesData()" title="Reset seluruh data penjualan kembali ke 0"><i class="bi bi-trash3-fill me-1"></i> Reset Penjualan</button>
                     </div>
                 </div>
 
@@ -3235,6 +3236,34 @@
             month: document.getElementById('sdFilterMonth').value
         });
         window.location.href = '/api/sales/export?' + p.toString();
+    }
+
+    async function resetAllSalesData() {
+        const typed = prompt(
+            'PERINGATAN: Tindakan ini akan menghapus SEMUA data penjualan kembali ke 0:\n' +
+            '• Daftar Seller, Transaksi, Aktivitas Command, Riwayat Setoran & Koreksi\n' +
+            '• Nomor urut direset ke SLR-0001 / STL-0001\n\n' +
+            'Data userbot client, masa aktif buyer, dan harga plan TIDAK ikut terhapus.\n\n' +
+            'Ketik RESET (huruf besar semua) untuk melanjutkan:'
+        );
+        if (typed === null) return;
+        if (typed.trim() !== 'RESET') {
+            showToast('Konfirmasi dibatalkan. Anda harus mengetik tepat RESET.', false);
+            return;
+        }
+        if (!confirm('Konfirmasi terakhir: yakin ingin mereset seluruh data penjualan dari 0?')) return;
+        const r = await postForm('/api/sales/reset_all', { confirm: 'RESET' });
+        if (r) {
+            showToast(r.message, r.success);
+            if (r.success) {
+                loadSalesOverview();
+                loadSellersList(1);
+                loadSettlementsList();
+                loadPendingAdjustments();
+                loadSellerActivities();
+                loadSalesTransactions();
+            }
+        }
     }
 
     // Init

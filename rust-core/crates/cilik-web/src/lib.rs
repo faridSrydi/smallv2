@@ -75,6 +75,7 @@ pub fn build_router(state: WebState) -> Router {
         .route("/api/sales/monthly", get(sales_api::api_sales_monthly))
         .route("/api/sales/prices", get(sales_api::api_sales_get_prices).post(sales_api::api_sales_set_prices))
         .route("/api/sales/export", get(sales_api::api_sales_export))
+        .route("/api/sales/reset_all", post(sales_api::api_sales_reset_all))
         // Admin System & Clients
         .route("/api/system/stats", get(api_system_stats))
         .route("/api/system/logs", get(api_system_logs))

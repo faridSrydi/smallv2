@@ -847,6 +847,36 @@ pub async fn api_client_transfer(
 }
 
 #[derive(Deserialize)]
+pub struct ResetSalesForm {
+    pub confirm: String,
+}
+
+/// Owner-only reset of all sales/seller tracking data back to 0 (requires exact `confirm == "RESET"`).
+pub async fn api_sales_reset_all(
+    State(st): State<WebState>,
+    headers: HeaderMap,
+    Form(form): Form<ResetSalesForm>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    require_admin_sales(&st, &headers)?;
+    if form.confirm.trim() != "RESET" {
+        return Ok(Json(json!({
+            "success": false,
+            "message": "Konfirmasi tidak cocok. Ketik tepat 'RESET' untuk mereset seluruh data penjualan."
+        })));
+    }
+    match st.db.reset_all_sales_data().await {
+        Ok(()) => {
+            tracing::warn!("Admin Portal: seluruh data penjualan & seller direset kembali ke 0.");
+            Ok(Json(json!({
+                "success": true,
+                "message": "Seluruh data penjualan, seller, aktivitas, setoran & koreksi berhasil direset kembali ke 0!"
+            })))
+        }
+        Err(e) => Ok(Json(json!({ "success": false, "message": e.to_string() }))),
+    }
+}
+
+#[derive(Deserialize)]
 pub struct MonthlyQuery {
     pub year: Option<i32>,
     pub month: Option<u32>,
