@@ -28,17 +28,89 @@ pub struct CommandContext<'a> {
 }
 
 impl<'a> CommandContext<'a> {
-    pub async fn reply_html(&self, html: impl AsRef<str>) {
-        let _ = self.msg.reply(InputMessage::new().html(html.as_ref())).await;
-    }
-
-    pub async fn edit_or_reply_html(&self, html: impl AsRef<str>) {
-        if self.msg.outgoing() {
-            if self.msg.edit(InputMessage::new().html(html.as_ref())).await.is_ok() {
+    /// Send an `InputMessage` reply to the current chat (PM, Saved Messages, Group, or Channel),
+    /// automatically resolving missing `access_hash` on `UpdateShortMessage` via `current_peer_ref()`.
+    pub async fn reply_input(&self, msg_builder: InputMessage) {
+        if let Some(peer_ref) = self.current_peer_ref().await {
+            if self
+                .client
+                .send_message(peer_ref, msg_builder.reply_to(Some(self.msg.id())))
+                .await
+                .is_ok()
+            {
                 return;
             }
         }
-        self.reply_html(html).await;
+        let _ = self
+            .msg
+            .reply(InputMessage::new().text("⚠️ Gagal mengirim balasan."))
+            .await;
+    }
+
+    pub async fn reply_html(&self, html: impl AsRef<str>) {
+        let html_str = html.as_ref();
+        if let Some(peer_ref) = self.current_peer_ref().await {
+            if self
+                .client
+                .send_message(
+                    peer_ref,
+                    InputMessage::new().html(html_str).reply_to(Some(self.msg.id())),
+                )
+                .await
+                .is_ok()
+            {
+                return;
+            }
+            if self
+                .client
+                .send_message(peer_ref, InputMessage::new().html(html_str))
+                .await
+                .is_ok()
+            {
+                return;
+            }
+            if self
+                .client
+                .send_message(peer_ref, InputMessage::new().text(html_str))
+                .await
+                .is_ok()
+            {
+                return;
+            }
+        }
+        if self
+            .msg
+            .reply(InputMessage::new().html(html_str))
+            .await
+            .is_err()
+        {
+            let _ = self.msg.reply(InputMessage::new().text(html_str)).await;
+        }
+    }
+
+    pub async fn edit_or_reply_html(&self, html: impl AsRef<str>) {
+        let html_str = html.as_ref();
+        if self.msg.outgoing() {
+            if let Some(peer_ref) = self.current_peer_ref().await {
+                if self
+                    .client
+                    .edit_message(peer_ref, self.msg.id(), InputMessage::new().html(html_str))
+                    .await
+                    .is_ok()
+                {
+                    return;
+                }
+            }
+            if self
+                .msg
+                .edit(InputMessage::new().html(html_str))
+                .await
+                .is_ok()
+            {
+                return;
+            }
+        }
+        self.reply_html(html_str).await;
     }
 
     /// Enforce Smallpro tier gating using O(1) RAM cache (replaces v1's `@checkplan`).
@@ -74,7 +146,31 @@ impl<'a> CommandContext<'a> {
         }
     }
 
+    /// Resolve the current chat's `PeerRef` reliably across PMs (`UpdateShortMessage`),
+    /// Saved Messages, Groups, and Channels — even when grammers' `MemorySession` does not
+    /// yet have the peer's `access_hash` cached after a fresh server restart.
     pub async fn current_peer_ref(&self) -> Option<PeerRef> {
+        if let Ok(Some(pr)) = self.msg.peer_ref().await {
+            return Some(pr);
+        }
+        let target_id = self.msg.peer_id();
+        if target_id.kind() == PeerKind::User && target_id.bare_id_unchecked() == self.user_id {
+            if let Ok(me) = self.client.get_me().await {
+                if let Ok(Some(pr)) = me.to_ref().await {
+                    return Some(pr);
+                }
+            }
+        }
+        let mut dialogs = self.client.iter_dialogs().limit(50);
+        while let Ok(Some(dialog)) = dialogs.next().await {
+            let peer = dialog.peer();
+            if peer.id() == target_id {
+                if let Ok(Some(pr)) = peer.to_ref().await {
+                    return Some(pr);
+                }
+                break;
+            }
+        }
         self.msg.peer_ref().await.ok().flatten()
     }
 
